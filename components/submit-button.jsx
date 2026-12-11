@@ -1,12 +1,3 @@
-'use client';
-
-import { useFormStatus } from 'react-dom';
-
-export function SubmitButton({ text = 'Submit' }) {
-    const { pending } = useFormStatus();
-    return (
-        <button className="btn" type="submit" disabled={pending}>
-            {text}
-        </button>
-    );
-}
+// Legacy starter component, retired for Thoth.
+export function SubmitButton() { return null; }
+export default SubmitButton;
