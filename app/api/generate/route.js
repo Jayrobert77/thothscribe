@@ -1,0 +1,218 @@
+// Thoth generation endpoint.
+// If OPENAI_API_KEY is set in the server environment, generation uses OpenAI
+// (server-side only; the key is never sent to the browser). Without a key it
+// returns a built-in demo generation built from the user's own project, so
+// the studio works out of the box.
+
+const MODES = new Set(['outline', 'chapter', 'alchemist']);
+const MAX = 4000;
+
+function clean(value, fallback = '') {
+    if (typeof value !== 'string') return fallback;
+    return value.trim().slice(0, MAX);
+}
+
+function codexLines(codex) {
+    if (!Array.isArray(codex)) return [];
+    return codex
+        .slice(0, 40)
+        .map((e) => ({
+            name: clean(e?.name).slice(0, 120),
+            category: clean(e?.category, 'Note').slice(0, 60),
+            details: clean(e?.details).slice(0, 600)
+        }))
+        .filter((e) => e.name);
+}
+
+function buildPrompt(input) {
+    const { mode, title, type, premise, style, arc, summary, previous, idea, context, codex } = input;
+    const codexText = codex.length
+        ? `\n\nCodex (keep names and facts consistent):\n${codex.map((e) => `- ${e.name} (${e.category}): ${e.details}`).join('\n')}`
+        : '';
+    if (mode === 'outline') {
+        return `Create a manuscript outline for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}${codexText}\n\nReturn: a one-paragraph promise of the work, then 8-12 chapters, each with a title and 2-3 sentence summary, then a short sample opening paragraph in the requested style. Use Markdown headings.`;
+    }
+    if (mode === 'chapter') {
+        return `Write a chapter draft for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}\nChapter summary to realise: ${summary}\nPrevious chapter titles/summaries: ${previous || '(none yet)'}${codexText}\n\nWrite 600-900 words of polished draft prose in the requested style, keeping Codex facts consistent. Start with a Markdown chapter heading.`;
+    }
+    return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
+}
+
+function demoGeneration(input) {
+    const { mode, title, type, premise, style, arc, summary, idea, context, codex } = input;
+    const names = codex.map((e) => e.name);
+    const cast = names.length ? names.join(', ') : 'your cast and places (add them in the Codex tab)';
+    const styleLine = style || 'a clear, vivid voice';
+
+    if (mode === 'outline') {
+        const beats = [
+            ['The Threshold', 'The ordinary world cracks open.'],
+            ['The Call', 'An invitation that cannot be refused.'],
+            ['First Trial', 'A small failure teaches the true rules.'],
+            ['The Keeper of Memory', 'An ally reveals what was hidden.'],
+            ['The Descent', 'The cost of the journey becomes personal.'],
+            ['The Turning', 'A choice reverses everything we assumed.'],
+            ['The Reckoning', 'Old debts come due.'],
+            ['The Return', 'Home again, but changed — carrying the gift.']
+        ];
+        return [
+            `# ${title} — Outline`,
+            '',
+            `**Promise:** ${premise || 'A story waiting for its premise — add one in the project settings.'}`,
+            `**Form:** ${type} · **Style:** ${styleLine} · **Arc:** ${arc || 'rise, fall, and return'}`,
+            `**Codex in play:** ${cast}`,
+            '',
+            ...beats.flatMap(([name, beat], i) => [
+                `## Chapter ${i + 1}: ${name}`,
+                `${beat} Written in ${styleLine}, this chapter advances the premise — ${premise || 'the central question'} — and ends on a hook that pulls the reader forward.`,
+                ''
+            ]),
+            '## Sample opening',
+            `The first sign was small enough to miss, and ${names[0] || 'our hero'} almost did. But some doors, once noticed, cannot be unnoticed — and this one had been waiting a very long time.`,
+            '',
+            '_Demo generation — set `OPENAI_API_KEY` on the server for live AI drafting._'
+        ].join('\n');
+    }
+
+    if (mode === 'chapter') {
+        return [
+            `# ${title} — Chapter Draft`,
+            '',
+            `_${summary || 'A new chapter begins.'}_`,
+            '',
+            `It began, as these things often do, with a detail that refused to sit quietly. ${names[0] || 'Our protagonist'} turned it over once, twice, the way you test a loose tooth — and felt the whole structure of the day shift.`,
+            '',
+            `The premise of this work — ${premise || 'the question at its heart'} — was no longer an idea. It was here, in the room, demanding an answer in ${styleLine}.`,
+            '',
+            names.length
+                ? `Around them, the Codex held its breath: ${cast}. Every name carried a debt, a promise, or a warning, and this chapter would call at least one of them due.`
+                : 'Add characters and places in the Codex tab, and future drafts will weave them in by name.',
+            '',
+            'By the final page, nothing had been solved — but everything had changed, which is exactly where a chapter should leave us.',
+            '',
+            '_Demo generation — set `OPENAI_API_KEY` on the server for live AI drafting._'
+        ].join('\n');
+    }
+
+    return [
+        `# Project Alchemist — ${title}`,
+        '',
+        `## What we're building`,
+        `${idea || premise || 'Your idea, sharpened into a product.'}`,
+        context ? `\nContext: ${context}` : '',
+        '',
+        '## MVP features',
+        '- Core workflow end-to-end (the one thing it must do well)',
+        '- Save and reopen work (local-first, then accounts)',
+        '- Export/share output',
+        '- A landing page that explains it in one sentence',
+        '',
+        '## Suggested stack',
+        `Next.js + Tailwind on Netlify (style: ${styleLine}). One repo, API routes for server work, localStorage first, database when accounts arrive.`,
+        '',
+        '## Scaffold',
+        '```text',
+        'app/',
+        '  page.jsx            # main studio / home',
+        '  api/generate/route.js',
+        'components/',
+        'lib/',
+        'styles/globals.css',
+        'README.md',
+        '```',
+        '',
+        '## First 7 build tasks',
+        '1. Write the one-sentence promise and who it serves.',
+        '2. Sketch the main screen; build it static.',
+        '3. Wire the core workflow with demo data.',
+        '4. Persist work locally; add export.',
+        '5. Add the AI/API integration behind a server route.',
+        '6. Polish empty, loading, and error states.',
+        '7. Deploy, share with 3 real users, iterate.',
+        '',
+        `## Risks & open questions`,
+        `- Scope creep — protect the MVP. Codex context available: ${cast}.`,
+        '- API costs and key safety: keep keys server-side only.',
+        '',
+        '_Demo generation — set `OPENAI_API_KEY` on the server for live AI planning._'
+    ].join('\n');
+}
+
+export async function POST(request) {
+    let body;
+    try {
+        body = await request.json();
+    } catch {
+        return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
+    }
+
+    const mode = clean(body?.mode);
+    if (!MODES.has(mode)) {
+        return Response.json({ error: "mode must be 'outline', 'chapter', or 'alchemist'." }, { status: 400 });
+    }
+
+    const input = {
+        mode,
+        title: clean(body?.title, 'Untitled') || 'Untitled',
+        type: clean(body?.type, 'Novel'),
+        premise: clean(body?.premise),
+        style: clean(body?.style),
+        arc: clean(body?.arc),
+        summary: clean(body?.summary),
+        previous: clean(body?.previous),
+        idea: clean(body?.idea),
+        context: clean(body?.context),
+        codex: codexLines(body?.codex)
+    };
+
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+        return Response.json({ text: demoGeneration(input), source: 'demo' });
+    }
+
+    try {
+        const res = await fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`
+            },
+            body: JSON.stringify({
+                model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+                temperature: 0.8,
+                max_tokens: 1400,
+                messages: [
+                    {
+                        role: 'system',
+                        content:
+                            'You are Thoth, an AI codex builder and manuscript engine named for Thoth (wisdom) and Seshat (memory and writing). Be concrete, keep names and facts consistent, and write in the requested style.'
+                    },
+                    { role: 'user', content: buildPrompt(input) }
+                ]
+            })
+        });
+        if (!res.ok) {
+            return Response.json({
+                text: demoGeneration(input),
+                source: 'demo',
+                warning: `OpenAI request failed (${res.status}); showing demo generation instead.`
+            });
+        }
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (!text) {
+            return Response.json({
+                text: demoGeneration(input),
+                source: 'demo',
+                warning: 'OpenAI returned no text; showing demo generation instead.'
+            });
+        }
+        return Response.json({ text, source: 'openai' });
+    } catch {
+        return Response.json({
+            text: demoGeneration(input),
+            source: 'demo',
+            warning: 'Could not reach OpenAI; showing demo generation instead.'
+        });
+    }
+}
