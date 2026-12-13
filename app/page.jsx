@@ -67,6 +67,12 @@ export default function Page() {
     const [busy, setBusy] = useState('');
     const [notice, setNotice] = useState('');
     const [error, setError] = useState('');
+    const [chat, setChat] = useState([
+        { role: 'thoth', text: 'I am Thoth. Speak, and I will answer — about your writing, your code, your design, or the deep questions underneath them all.' }
+    ]);
+    const [chatInput, setChatInput] = useState('');
+    const [voiceOn, setVoiceOn] = useState(true);
+    const [listening, setListening] = useState(false);
     const firstSave = useRef(true);
 
     useEffect(() => {
@@ -226,6 +232,48 @@ export default function Page() {
         if (text) updateProject({ alchemist: { ...a, output: text } });
     }
 
+    function speakAloud(text) {
+        if (!voiceOn || typeof window === 'undefined' || !window.speechSynthesis) return;
+        const cleanText = text.replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+        if (!cleanText) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        utter.rate = 0.92;
+        utter.pitch = 0.85;
+        const voice = window.speechSynthesis.getVoices().find((v) => v.lang?.startsWith('en'));
+        if (voice) utter.voice = voice;
+        window.speechSynthesis.speak(utter);
+    }
+
+    async function sendChat(e) {
+        e?.preventDefault();
+        const message = chatInput.trim();
+        if (!message || busy) return;
+        const history = chat.slice(-8);
+        setChat((prev) => [...prev, { role: 'seeker', text: message }]);
+        setChatInput('');
+        const text = await generate('speak', { message, history });
+        const reply = text || 'The chamber is quiet for a moment — check your connection and speak again.';
+        setChat((prev) => [...prev, { role: 'thoth', text: reply }]);
+        speakAloud(reply);
+    }
+
+    function listen() {
+        const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+        if (!Recognition) {
+            setError('Voice input is not supported in this browser — type to Thoth instead, and he can still speak back.');
+            return;
+        }
+        const rec = new Recognition();
+        rec.lang = 'en-US';
+        rec.interimResults = false;
+        setListening(true);
+        rec.onresult = (event) => setChatInput(event.results[0][0].transcript);
+        rec.onend = () => setListening(false);
+        rec.onerror = () => setListening(false);
+        rec.start();
+    }
+
     function exportMarkdown() {
         if (!project) return;
         const lines = [
@@ -266,6 +314,8 @@ export default function Page() {
     return (
         <div id="top" className="flex flex-col gap-14 pb-4">
             <section className="pt-2 sm:pt-6">
+                <div className="mb-8 grid items-center gap-6 sm:grid-cols-[1fr_320px]">
+                    <div>
                 <p className="text-xs uppercase tracking-[0.3em] text-teal-200/90">𓂀 The Scribe&apos;s Studio</p>
                 <h1 className="mt-4 text-amber-50">
                     Thoth — AI Codex Builder <span className="text-[#e7c476]">&amp;</span> Manuscript Engine
@@ -279,6 +329,15 @@ export default function Page() {
                 <div className="mt-7 flex flex-wrap gap-3">
                     <a href="#studio" className="btn btn-gold no-underline">Open the Studio</a>
                     <a href="#discern" className="btn btn-ghost no-underline">Discern my path</a>
+                </div>
+                    </div>
+                    <img src="/images/thoth-meditating.svg" alt="Thoth meditating in a black suit between golden hieroglyphs" className="w-full rounded-3xl border border-amber-300/30 object-cover shadow-2xl" />
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <img src="/images/thoth-pyramids.svg" alt="Armored Thoth between black pyramids" className="h-36 w-full rounded-2xl border border-white/10 object-cover" />
+                    <img src="/images/thoth-obelisk.svg" alt="Thoth in profile beside a black pyramid and obelisk" className="h-36 w-full rounded-2xl border border-white/10 object-cover" />
+                    <img src="/images/thoth-obelisk-dark.svg" alt="Thoth at dusk beside a black pyramid and obelisk" className="h-36 w-full rounded-2xl border border-white/10 object-cover" />
+                    <img src="/images/thoth-python.svg" alt="Thoth coding in Python, black and gold emblem" className="h-36 w-full rounded-2xl border border-white/10 object-cover" />
                 </div>
             </section>
 
@@ -398,6 +457,7 @@ export default function Page() {
 
                             <div className="mt-6 flex flex-wrap items-center gap-2" role="tablist" aria-label="Project workspace">
                                 {[
+                                    ['speak', '🗣 Speak with Thoth'],
                                     ['manuscript', 'Manuscript'],
                                     ['codex', 'Codex'],
                                     ['alchemist', 'Alchemist']
@@ -416,6 +476,36 @@ export default function Page() {
                                 ))}
                                 <button type="button" className="btn btn-ghost ml-auto" onClick={exportMarkdown}>Export Markdown</button>
                             </div>
+
+                            {tab === 'speak' && (
+                                <div className="mt-6 flex flex-col gap-4">
+                                    <div className="flex items-center gap-4">
+                                        <img src="/images/thoth-obelisk.svg" alt="Thoth" className="h-16 w-16 rounded-full border border-amber-300/40 object-cover" />
+                                        <div>
+                                            <h3 className="text-amber-50">Speak with Thoth</h3>
+                                            <p className="text-sm text-stone-400">Type or use the mic where your browser supports it. Thoth answers here and, with voice on, speaks aloud. Demo replies until a live key is set on the server.</p>
+                                        </div>
+                                        <button type="button" className="btn btn-ghost ml-auto" onClick={() => { setVoiceOn((v) => !v); if (voiceOn && window.speechSynthesis) window.speechSynthesis.cancel(); }} aria-pressed={voiceOn}>
+                                            {voiceOn ? '🔊 Voice on' : '🔇 Voice off'}
+                                        </button>
+                                    </div>
+                                    <div className="flex max-h-96 flex-col gap-3 overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-4" aria-live="polite">
+                                        {chat.map((m, i) => (
+                                            <div key={i} className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm ${m.role === 'thoth' ? 'self-start border border-amber-300/30 bg-amber-300/10 text-amber-50' : 'self-end bg-teal-300/15 text-teal-50'}`}>
+                                                <span className="mb-1 block text-xs uppercase tracking-wider opacity-70">{m.role === 'thoth' ? '𓂀 Thoth' : 'You'}</span>
+                                                {m.text}
+                                            </div>
+                                        ))}
+                                        {busy === 'speak' && <p className="text-sm text-stone-400">Thoth is listening…</p>}
+                                    </div>
+                                    <form className="flex flex-col gap-3 sm:flex-row" onSubmit={sendChat}>
+                                        <label htmlFor="chat-input" className="sr-only">Speak to Thoth</label>
+                                        <input id="chat-input" className="field grow" placeholder="Ask Thoth anything — writing, code, design, sacred geometry…" value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
+                                        <button type="button" className="btn btn-ghost" onClick={listen} disabled={listening}>{listening ? '🎙 Listening…' : '🎙 Mic'}</button>
+                                        <button type="submit" className="btn btn-gold" disabled={!!busy || !chatInput.trim()}>Speak</button>
+                                    </form>
+                                </div>
+                            )}
 
                             {tab === 'manuscript' && (
                                 <div className="mt-6 flex flex-col gap-6">

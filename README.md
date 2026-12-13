@@ -18,6 +18,7 @@ Thoth is a creative studio for writers and builders, named for Thoth (wisdom) an
 - **With `OPENAI_API_KEY` set** in the server environment, it calls OpenAI chat completions server-side (model: `OPENAI_MODEL`, default `gpt-4o-mini`) and returns `{ text, source: 'openai' }`.
 - **Without a key**, it returns `{ text, source: 'demo' }` — a built-in generation woven from your premise, style, and Codex names, so the studio works out of the box.
 - If OpenAI errors, it falls back to demo generation with a `warning` field. The key is never sent to the browser.
+- **Cost guard:** with a live key set, `/api/generate` caps live generations per IP per hour (default 30, override with `THOTH_RATE_LIMIT_PER_HOUR`) and returns HTTP 429 past the cap. Demo mode is unlimited. This is an in-memory, per-instance guard — pair it with a budget cap on the OpenAI project for real protection.
 
 ## Local development
 

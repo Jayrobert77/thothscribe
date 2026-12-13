@@ -4,8 +4,32 @@
 // returns a built-in demo generation built from the user's own project, so
 // the studio works out of the box.
 
-const MODES = new Set(['outline', 'chapter', 'alchemist']);
+const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak']);
 const MAX = 4000;
+
+// Cost guard: when a live OPENAI_API_KEY is set, this public endpoint spends
+// the owner's money, so cap live generations per IP per hour (override with
+// THOTH_RATE_LIMIT_PER_HOUR). Demo mode is free and unlimited. In-memory
+// state resets when the serverless instance recycles, so this raises the bar
+// against casual abuse rather than replacing a host-level limit or an
+// OpenAI project budget cap.
+const RATE_WINDOW_MS = 60 * 60 * 1000;
+const rateBuckets = new Map();
+
+function liveRateLimitExceeded(request) {
+    const limit = Number(process.env.THOTH_RATE_LIMIT_PER_HOUR) || 30;
+    const forwarded = request.headers.get('x-forwarded-for');
+    const ip = (forwarded ? forwarded.split(',')[0].trim() : '') || request.headers.get('x-real-ip') || 'unknown';
+    const now = Date.now();
+    const recent = (rateBuckets.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
+    if (recent.length >= limit) {
+        rateBuckets.set(ip, recent);
+        return true;
+    }
+    recent.push(now);
+    rateBuckets.set(ip, recent);
+    return false;
+}
 
 function clean(value, fallback = '') {
     if (typeof value !== 'string') return fallback;
@@ -34,6 +58,12 @@ function buildPrompt(input) {
     }
     if (mode === 'chapter') {
         return `Write a chapter draft for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}\nChapter summary to realise: ${summary}\nPrevious chapter titles/summaries: ${previous || '(none yet)'}${codexText}\n\nWrite 600-900 words of polished draft prose in the requested style, keeping Codex facts consistent. Start with a Markdown chapter heading.`;
+    }
+    if (mode === 'speak') {
+        const history = (input.history || [])
+            .map((m) => `${m.role === 'thoth' ? 'Thoth' : 'Seeker'}: ${m.text}`)
+            .join('\n');
+        return `Speak directly with the seeker as Thoth: wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, and deep study (sacred geometry, mathematics, invention). Keep replies conversational and under 180 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -94,6 +124,15 @@ function demoGeneration(input) {
         ].join('\n');
     }
 
+    if (mode === 'speak') {
+        return [
+            `I hear you: “${input.message || '…'}”`,
+            '',
+            `I am Thoth, keeper of the Codex for “${title}”. In this demo chamber I can reflect your words back and point the way — open the Manuscript tab to draft, the Codex to remember, or the Alchemist to build. When a live key is set on the server, I will answer in full, in my own voice, right here.`,
+            '',
+            'Tell me: are we writing, building, or studying today?'
+        ].join('\n');
+    }
     return [
         `# Project Alchemist — ${title}`,
         '',
@@ -148,7 +187,7 @@ export async function POST(request) {
 
     const mode = clean(body?.mode);
     if (!MODES.has(mode)) {
-        return Response.json({ error: "mode must be 'outline', 'chapter', or 'alchemist'." }, { status: 400 });
+        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', or 'speak'." }, { status: 400 });
     }
 
     const input = {
@@ -162,12 +201,23 @@ export async function POST(request) {
         previous: clean(body?.previous),
         idea: clean(body?.idea),
         context: clean(body?.context),
+        message: clean(body?.message),
+        history: Array.isArray(body?.history)
+            ? body.history.slice(-8).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 1000) })).filter((m) => m.text)
+            : [],
         codex: codexLines(body?.codex)
     };
 
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) {
         return Response.json({ text: demoGeneration(input), source: 'demo' });
+    }
+
+    if (liveRateLimitExceeded(request)) {
+        return Response.json(
+            { error: 'Live generation limit reached for this hour. Please try again later.' },
+            { status: 429 }
+        );
     }
 
     try {
