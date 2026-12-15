@@ -10,6 +10,8 @@ Thoth is a creative studio for writers and builders, named for Thoth (wisdom) an
 - **Codex** — characters, places, lore, timeline, themes, and notes with search. Codex entries are sent as context to every generation so names and facts stay consistent.
 - **Project Alchemist** — idea + style + context → MVP features, suggested stack, file scaffold, and first build tasks, saved on the project.
 - **Export** — download any project (codex, outline, chapters, alchemist plan) as Markdown. Live word count included.
+- **Speak with Thoth** — chat by typing or microphone (where the browser supports it) and hear slower, deeper spoken replies informed by the active project and Codex. Demo replies work with no key; live replies need a server-side key.
+- **Portraits & installable shell** — Jay's five black-and-gold Thoth portraits, a web app manifest, Thoth icon, and theme color so the live site can be added to a phone home screen.
 
 ## Generation: demo mode vs live AI
 
@@ -34,9 +36,21 @@ OPENAI_API_KEY=your-key-here
 # OPENAI_MODEL=gpt-4o-mini
 ```
 
-## Deploying to Netlify
+## Deploying to Cloudflare
 
-The repo ships a `netlify.toml` (`npm run build`, publish `.next`) for the Netlify Next.js runtime. Connect the repo in Netlify, and optionally set `OPENAI_API_KEY` (and `OPENAI_MODEL`) in Site settings → Environment variables. Never put the key in code or in the repo.
+Thoth deploys to **Cloudflare Workers** via the OpenNext Cloudflare adapter (`@opennextjs/cloudflare`) and Wrangler; see `DEPLOYMENT.md` for the full wiring. In short:
+
+```bash
+npm install
+npm run preview    # OpenNext build + local Workers preview
+npm run deploy     # OpenNext build + deploy (needs `npx wrangler login`)
+```
+
+Demo mode works with no environment variables, so the first launch needs no API key. For live AI later, add `OPENAI_API_KEY` as a Cloudflare secret (`npx wrangler secret put OPENAI_API_KEY`) — never in code or in the repo — after rotating any previously exposed key and setting a budget cap at OpenAI.
+
+After deploying, verify: the homepage and portraits load, Speak with Thoth replies (demo mode is expected without a key), `POST /api/generate` returns `{ source: 'demo' }` without a key, and `/manifest.webmanifest` is served.
+
+The old Netlify files (`netlify.toml`, `netlify/`) are legacy and ignored by Cloudflare.
 
 ## Security
 

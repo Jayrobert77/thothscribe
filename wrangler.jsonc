@@ -1,0 +1,27 @@
+{
+    "$schema": "node_modules/wrangler/config-schema.json",
+    "name": "thothscribe",
+    "main": ".open-next/worker.js",
+    "compatibility_date": "2025-09-23",
+    "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+    "assets": {
+        "directory": ".open-next/assets",
+        "binding": "ASSETS"
+    },
+    "services": [
+        {
+            // Service must match the Worker name above; OpenNext uses this
+            // self-reference binding internally.
+            "binding": "WORKER_SELF_REFERENCE",
+            "service": "thothscribe"
+        }
+    ],
+    "observability": {
+        "enabled": true
+    }
+    // No environment variables are required for first launch: demo mode
+    // works without a key. For live AI later, add OPENAI_API_KEY as a
+    // secret (Workers dashboard or `wrangler secret put OPENAI_API_KEY`),
+    // never as a plain-text var committed here. Optional plain vars:
+    // OPENAI_MODEL, THOTH_RATE_LIMIT_PER_HOUR.
+}

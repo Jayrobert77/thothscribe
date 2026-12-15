@@ -29,12 +29,15 @@ yarn-error.log*
 .env*
 !.env.example
 
-# vercel
-.vercel
-
 # stackbit
 .cache
 .stackbit/cache
 
 # Local Netlify folder
 .netlify
+
+# OpenNext / Cloudflare
+/.open-next/
+/.wrangler/
+.dev.vars*
+!.dev.vars.example
