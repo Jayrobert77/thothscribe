@@ -14,6 +14,12 @@
     html {
         scroll-behavior: smooth;
     }
+    body {
+        overflow-x: hidden;
+    }
+    img, video {
+        max-width: 100%;
+    }
     h1 {
         @apply font-display text-5xl font-semibold tracking-tight sm:text-6xl;
     }
@@ -31,12 +37,12 @@
 
 @layer components {
     .btn {
-        @apply inline-flex items-center justify-center gap-2 font-semibold text-center no-underline transition-colors cursor-pointer rounded-full bg-primary text-primary-content px-5 py-2.5 text-sm;
+        @apply inline-flex min-h-[44px] items-center justify-center gap-2 font-semibold text-center no-underline transition-colors cursor-pointer rounded-full bg-primary text-primary-content px-5 py-3 text-base focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70;
         &:hover {
             @apply bg-primary/85;
         }
         &:disabled {
-            @apply cursor-default text-stone-400 bg-stone-700;
+            @apply cursor-not-allowed text-stone-400 bg-stone-700 opacity-60;
         }
     }
     .btn-gold {
@@ -61,7 +67,10 @@
         @apply rounded-2xl border border-white/10 bg-white/[0.04] p-5 sm:p-6 shadow-[0_10px_40px_rgba(0,0,0,0.35)];
     }
     .field {
-        @apply w-full rounded-xl border border-white/15 bg-[#0e1430] px-3.5 py-2.5 text-sm text-stone-100 placeholder:text-stone-500 focus:border-teal-300/70 focus:outline-none focus:ring-2 focus:ring-teal-300/25;
+        @apply min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0e1430] px-3.5 py-3 text-base text-stone-100 placeholder:text-stone-500 focus:border-teal-300/70 focus:outline-none focus:ring-2 focus:ring-teal-300/25;
+    }
+    .tap-link {
+        @apply inline-flex min-h-[44px] cursor-pointer items-center px-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 rounded;
     }
     .label {
         @apply block text-xs font-semibold uppercase tracking-[0.14em] text-teal-100/80 mb-1.5;

@@ -4,6 +4,17 @@
 // returns a built-in demo generation built from the user's own project, so
 // the studio works out of the box.
 
+
+const CHAMBERS = {
+    speak: { name: 'Speak with Thoth', role: 'general counsel: writing, coding, design and promotion, and deep study', demo: 'Ask me anything — or open a chamber in the menu: the Scribe for writing, the Alchemist for building, the Geometer for sacred geometry and math, the Inventor for Tesla-style future thinking, the Herald for design and promotion.' },
+    scribe: { name: 'The Scribe', role: 'writing and manuscript craft: ideas, outlines, chapters, voice', demo: 'In the Scribe chamber we shape the work itself. Tell me your premise in one sentence, and I will help you find its outline, its opening, and its heartbeat. Your Manuscript studio keeps the draft.' },
+    codex: { name: 'Codex', role: 'memory and lore: characters, places, timelines, consistency (Seshat, keeper of memory)', demo: 'In the Codex chamber we remember. Name a character, place, or piece of lore and I will help you record it so every chapter stays consistent. The Codex panel holds the entries.' },
+    alchemist: { name: 'The Alchemist', role: 'coding and building: plans, scaffolds, debugging, shipping', demo: 'In the Alchemist chamber we transmute ideas into buildable plans. Tell me what you want to build and for whom, and I will lay out the MVP, the stack, and the first tasks.' },
+    geometer: { name: 'The Geometer', role: 'sacred geometry and mathematics, taught plainly with patterns and numbers', demo: 'In the Geometer chamber we study pattern: circles, ratios, spirals, and the mathematics underneath creation. Ask me about the golden ratio, the Flower of Life, or any number that haunts you — and I will label fact, tradition, and speculation honestly.' },
+    inventor: { name: 'The Inventor', role: 'future and inventor thinking in the spirit of Tesla: energy, machines, what could be built', demo: 'In the Inventor chamber we think like Tesla: see the whole machine working in the mind first, then build it piece by piece. Tell me the future you want to invent, and we will sketch its first working form.' },
+    herald: { name: 'The Herald', role: 'graphic design and promotion: covers, pitches, presenting the work to the world', demo: 'In the Herald chamber we present the work to the world: covers, pitches, and promotion. Tell me what you are releasing and who it is for, and I will help you say it in one unforgettable sentence.' }
+};
+
 const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak']);
 const MAX = 4000;
 
@@ -63,7 +74,8 @@ function buildPrompt(input) {
         const history = (input.history || [])
             .map((m) => `${m.role === 'thoth' ? 'Thoth' : 'Seeker'}: ${m.text}`)
             .join('\n');
-        return `Speak directly with the seeker as Thoth: wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, and deep study (sacred geometry, mathematics, invention). Keep replies conversational and under 180 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
+        const chamber = CHAMBERS[input.chamber] || CHAMBERS.speak;
+        return `Speak directly with the seeker as Thoth, in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, and deep study (sacred geometry, mathematics, invention). Keep replies conversational and under 180 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -125,12 +137,13 @@ function demoGeneration(input) {
     }
 
     if (mode === 'speak') {
+        const chamber = CHAMBERS[input.chamber] || CHAMBERS.speak;
         return [
             `I hear you: “${input.message || '…'}”`,
             '',
-            `I am Thoth, keeper of the Codex for “${title}”. In this demo chamber I can reflect your words back and point the way — open the Manuscript tab to draft, the Codex to remember, or the Alchemist to build. When a live key is set on the server, I will answer in full, in my own voice, right here.`,
+            `I am Thoth, keeper of the Codex for “${title}”, speaking from ${chamber.name}. ${chamber.demo}`,
             '',
-            'Tell me: are we writing, building, or studying today?'
+            'In this demo chamber my replies are simple reflections; when a live key is set on the server, I will answer in full, in my own voice, right here.'
         ].join('\n');
     }
     return [
@@ -202,6 +215,7 @@ export async function POST(request) {
         idea: clean(body?.idea),
         context: clean(body?.context),
         message: clean(body?.message),
+        chamber: CHAMBERS[clean(body?.chamber)] ? clean(body?.chamber) : 'speak',
         history: Array.isArray(body?.history)
             ? body.history.slice(-8).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 1000) })).filter((m) => m.text)
             : [],

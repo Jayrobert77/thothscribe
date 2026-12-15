@@ -14,6 +14,9 @@ export function ThothAppIcon({ size }) {
                 borderRadius: s(0.19)
             }}
         >
+            {/* Outer seal ring (stamp logo) */}
+            <div style={{ position: 'absolute', left: s(0.04), top: s(0.04), width: s(0.92), height: s(0.92), borderRadius: '50%', border: `${Math.max(2, s(0.028))}px solid #d4af37`, display: 'flex' }} />
+            <div style={{ position: 'absolute', left: s(0.09), top: s(0.09), width: s(0.82), height: s(0.82), borderRadius: '50%', border: `${Math.max(1, s(0.012))}px solid #d4af37`, display: 'flex' }} />
             {/* Gold sun disc ring */}
             <div
                 style={{

@@ -10,6 +10,12 @@ export default function manifest() {
         theme_color: '#0b1026',
         icons: [
             {
+                src: '/logo-stamp.svg',
+                sizes: 'any',
+                type: 'image/svg+xml',
+                purpose: 'any'
+            },
+            {
                 src: '/pwa-icon/192',
                 sizes: '192x192',
                 type: 'image/png',

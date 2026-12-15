@@ -1,6 +1,4 @@
 import '../styles/globals.css';
-import { Footer } from '../components/footer';
-import { Header } from '../components/header';
 
 export const metadata = {
     title: {
@@ -34,13 +32,7 @@ export default function RootLayout({ children }) {
                 <link rel="apple-touch-icon" href="/apple-icon" sizes="180x180" />
             </head>
             <body className="antialiased text-stone-100 bg-[#0b1026]">
-                <div className="flex flex-col min-h-screen px-5 sm:px-10 bg-[radial-gradient(ellipse_at_top,#232a52_0%,#0b1026_55%)]">
-                    <div className="flex flex-col w-full max-w-6xl mx-auto grow">
-                        <Header />
-                        <main className="grow">{children}</main>
-                        <Footer />
-                    </div>
-                </div>
+                <main>{children}</main>
             </body>
         </html>
     );

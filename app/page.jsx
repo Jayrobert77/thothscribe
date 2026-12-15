@@ -1,10 +1,41 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { LogoStamp } from '../components/logo-stamp';
 
 const STORAGE_KEY = 'thoth-projects-v1';
+const CONVERSATIONS_KEY = 'thoth-conversations-v1';
+const USAGE_KEY = 'thoth-usage-v1';
+const WAITLIST_KEY = 'thoth-waitlist-v1';
+const FREE_DAILY_LIMIT = 20;
+
+const PLANS = [
+    {
+        key: 'seeker', name: 'Seeker', tagline: 'Begin the path', monthly: 0, annual: 0, cta: 'Current plan',
+        features: ['Chat with all 7 chambers', '20 messages a day', '1 project, saved in your browser', 'Starter questions & voice replies', 'Meet Thoth videos']
+    },
+    {
+        key: 'scribe', name: 'Scribe', tagline: 'For writers & builders', monthly: 12, annual: 9, cta: 'Upgrade to Scribe', popular: true,
+        features: ['Unlimited chat with live AI brain', 'Unlimited projects + cloud saving', 'Codex memory across every chamber', 'Manuscript generation & export', 'Priority voice replies']
+    },
+    {
+        key: 'polymath', name: 'Polymath', tagline: 'The full temple', monthly: 29, annual: 23, cta: 'Upgrade to Polymath',
+        features: ['Everything in Scribe', 'Herald design & promotion tools', 'Geometer & Inventor deep labs', 'Higher generation limits', 'Early access to new chambers']
+    }
+];
 const TYPES = ['Novel', 'Memoir', 'Spiritual book', 'Course', 'App idea'];
 const CATEGORIES = ['Character', 'Place', 'Lore', 'Timeline', 'Theme', 'Note'];
+
+
+const CHAMBERS = [
+    { key: 'speak', icon: '🗣', name: 'Speak with Thoth', desc: 'Ask anything', starters: ['How do I start my book?', 'Explain sacred geometry simply', 'Help me plan an app', 'Give me a story idea'] },
+    { key: 'scribe', icon: '✍️', name: 'The Scribe', desc: 'Writing & manuscript', starters: ['Help me outline my book', 'Give me a story idea', 'How do I write a strong opening?', 'Help me name my chapters'] },
+    { key: 'codex', icon: '📜', name: 'Codex', desc: 'Memory & lore', starters: ['What should I put in my Codex?', 'Help me design a character', 'How do I keep my world consistent?'] },
+    { key: 'alchemist', icon: '⚗️', name: 'The Alchemist', desc: 'Coding & building', starters: ['Help me plan an app', 'Explain this code idea simply', 'What should I build first?'] },
+    { key: 'geometer', icon: '📐', name: 'The Geometer', desc: 'Sacred geometry & math', starters: ['Explain sacred geometry simply', 'What is the golden ratio?', 'Teach me a math pattern in nature'] },
+    { key: 'inventor', icon: '⚡', name: 'The Inventor', desc: 'Tesla & future thinking', starters: ['Think like Tesla: where do I start?', 'Give me a future invention idea', 'How does wireless energy work?'] },
+    { key: 'herald', icon: '🎨', name: 'The Herald', desc: 'Design & promotion', starters: ['Help me promote my book', 'Ideas for a book cover', 'Write a short pitch for my project'] }
+];
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
@@ -59,6 +90,9 @@ export default function Page() {
     const [activeId, setActiveId] = useState(null);
     const [loaded, setLoaded] = useState(false);
     const [tab, setTab] = useState('manuscript');
+    const [view, setView] = useState('chat');
+    const [chamber, setChamber] = useState('speak');
+    const [sidebarOpen, setSidebarOpen] = useState(false);
     const [goal, setGoal] = useState('');
     const [discernMsg, setDiscernMsg] = useState('');
     const [draft, setDraft] = useState({ title: '', type: 'Novel', premise: '', style: '', arc: '' });
@@ -67,13 +101,19 @@ export default function Page() {
     const [busy, setBusy] = useState('');
     const [notice, setNotice] = useState('');
     const [error, setError] = useState('');
-    const [chat, setChat] = useState([
-        { role: 'thoth', text: 'I am Thoth. Speak, and I will answer — about your writing, your code, your design, or the deep questions underneath them all.' }
-    ]);
+    const [conversations, setConversations] = useState([]);
+    const [activeChatId, setActiveChatId] = useState(null);
+    const [copiedIdx, setCopiedIdx] = useState(null);
+    const [usage, setUsage] = useState({ date: '', count: 0 });
+    const [billing, setBilling] = useState('monthly');
+    const [waitlistPlan, setWaitlistPlan] = useState(null);
+    const [waitlistEmail, setWaitlistEmail] = useState('');
+    const [waitlistDone, setWaitlistDone] = useState('');
     const [chatInput, setChatInput] = useState('');
     const [voiceOn, setVoiceOn] = useState(true);
     const [listening, setListening] = useState(false);
     const firstSave = useRef(true);
+    const activeChatIdRef = useRef(null);
 
     useEffect(() => {
         try {
@@ -92,6 +132,14 @@ export default function Page() {
             setProjects([seed]);
             setActiveId(seed.id);
         }
+        try {
+            const savedChats = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) || '[]');
+            if (Array.isArray(savedChats)) setConversations(savedChats.filter((c) => c && Array.isArray(c.messages)));
+            const savedUsage = JSON.parse(localStorage.getItem(USAGE_KEY) || 'null');
+            const today = new Date().toISOString().slice(0, 10);
+            if (savedUsage && savedUsage.date === today) setUsage(savedUsage);
+            else setUsage({ date: today, count: 0 });
+        } catch { /* keep in-memory defaults */ }
         setLoaded(true);
     }, []);
 
@@ -106,6 +154,75 @@ export default function Page() {
             /* storage full/unavailable: keep working in memory */
         }
     }, [projects, loaded]);
+
+    useEffect(() => {
+        if (!loaded) return;
+        try { localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(conversations.slice(0, 50))); } catch { /* storage unavailable */ }
+    }, [conversations, loaded]);
+
+    useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
+    const activeConversation = conversations.find((c) => c.id === activeChatId) || null;
+    const chat = activeConversation ? activeConversation.messages : [];
+
+    function setChat(updater) {
+        setConversations((prev) => {
+            const existing = prev.find((c) => c.id === activeChatIdRef.current);
+            if (existing) {
+                return prev.map((c) => c.id === existing.id
+                    ? { ...c, messages: typeof updater === 'function' ? updater(c.messages) : updater, updatedAt: Date.now() }
+                    : c);
+            }
+            const messages = typeof updater === 'function' ? updater([]) : updater;
+            if (!messages.length) return prev;
+            const created = { id: uid(), title: messages.find((m) => m.role === 'seeker')?.text.slice(0, 48) || 'New conversation', chamber, messages, updatedAt: Date.now() };
+            activeChatIdRef.current = created.id;
+            setActiveChatId(created.id);
+            return [created, ...prev];
+        });
+    }
+
+    function newConversation() {
+        activeChatIdRef.current = null;
+        setActiveChatId(null);
+        chooseChamber('speak');
+    }
+
+    function openConversation(c) {
+        activeChatIdRef.current = c.id;
+        setActiveChatId(c.id);
+        setChamber(c.chamber || 'speak');
+        setView('chat');
+        setSidebarOpen(false);
+    }
+
+    function renameConversation(c) {
+        const title = window.prompt('Rename this conversation', c.title);
+        if (title && title.trim()) setConversations((prev) => prev.map((x) => x.id === c.id ? { ...x, title: title.trim().slice(0, 80) } : x));
+    }
+
+    function deleteConversation(c) {
+        if (!window.confirm(`Delete conversation “${c.title}”?`)) return;
+        setConversations((prev) => prev.filter((x) => x.id !== c.id));
+        if (activeChatId === c.id) { activeChatIdRef.current = null; setActiveChatId(null); }
+    }
+
+    async function copyReply(text, idx) {
+        try {
+            await navigator.clipboard.writeText(text);
+            setCopiedIdx(idx);
+            setTimeout(() => setCopiedIdx(null), 1600);
+        } catch { setError('Copy is not available in this browser.'); }
+    }
+
+    function joinWaitlist(e) {
+        e.preventDefault();
+        if (!waitlistEmail.trim() || !waitlistPlan) return;
+        try {
+            const saved = JSON.parse(localStorage.getItem(WAITLIST_KEY) || '[]');
+            localStorage.setItem(WAITLIST_KEY, JSON.stringify([...saved, { plan: waitlistPlan, email: waitlistEmail.trim(), at: Date.now() }]));
+        } catch { /* still confirm locally */ }
+        setWaitlistDone(waitlistPlan);
+    }
 
     const project = useMemo(() => projects.find((p) => p.id === activeId) || projects[0] || null, [projects, activeId]);
 
@@ -137,7 +254,7 @@ export default function Page() {
         }
         if (codeScore > writeScore) {
             setDraft((d) => ({ ...d, type: 'App idea', premise: goal }));
-            setTab('alchemist');
+            setTab('alchemist'); setView('studio');
             setDiscernMsg('Path discerned: Code / App. Create the project below, then open the Alchemist tab to turn it into a plan and scaffold.');
         } else {
             const type = text.includes('memoir')
@@ -148,7 +265,7 @@ export default function Page() {
                     ? 'Spiritual book'
                     : 'Novel';
             setDraft((d) => ({ ...d, type, premise: goal }));
-            setTab('manuscript');
+            setTab('manuscript'); setView('studio');
             setDiscernMsg(`Path discerned: Writing (${type}). Create the project below, then generate an outline in the Manuscript tab.`);
         }
     }
@@ -245,14 +362,42 @@ export default function Page() {
         window.speechSynthesis.speak(utter);
     }
 
-    async function sendChat(e) {
+    function openSpeak() {
+        setView('chat');
+        setSidebarOpen(false);
+        setTimeout(() => document.getElementById('chat-input')?.focus({ preventScroll: true }), 300);
+    }
+
+    function chooseChamber(key) {
+        // Switching chambers starts a fresh conversation in that chamber
+        // (the old one stays in Recent conversations), so starter chips
+        // show and replies never look like they came from the wrong chamber.
+        if (key !== chamber) { activeChatIdRef.current = null; setActiveChatId(null); }
+        setChamber(key);
+        setView('chat');
+        setSidebarOpen(false);
+    }
+
+    function openTool(toolTab) {
+        setTab(toolTab);
+        setView('studio');
+        setSidebarOpen(false);
+    }
+
+    async function sendChat(e, preset) {
         e?.preventDefault();
-        const message = chatInput.trim();
+        const message = (preset || chatInput).trim();
         if (!message || busy) return;
         const history = chat.slice(-8);
+        setUsage((prev) => {
+            const today = new Date().toISOString().slice(0, 10);
+            const next = prev.date === today ? { date: today, count: prev.count + 1 } : { date: today, count: 1 };
+            try { localStorage.setItem(USAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+            return next;
+        });
         setChat((prev) => [...prev, { role: 'seeker', text: message }]);
         setChatInput('');
-        const text = await generate('speak', { message, history });
+        const text = await generate('speak', { message, history, chamber });
         const reply = text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply }]);
         speakAloud(reply);
@@ -311,9 +456,211 @@ export default function Page() {
           )
         : [];
 
+    const activeChamber = CHAMBERS.find((c) => c.key === chamber) || CHAMBERS[0];
+
     return (
-        <div id="top" className="flex flex-col gap-14 pb-4">
-            <section className="pt-2 sm:pt-6">
+        <div id="top" className="flex h-dvh w-full overflow-hidden bg-[radial-gradient(ellipse_at_top,#232a52_0%,#0b1026_55%)]">
+            {sidebarOpen && <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
+            <aside className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-white/10 bg-[#0d1230] p-4 transition-transform lg:static lg:z-auto lg:w-[300px] lg:shrink-0 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} aria-label="Thoth chambers and projects">
+                <div className="flex items-center gap-3 px-1 py-2">
+                    <LogoStamp size={52} className="shrink-0 shadow-[0_0_18px_rgba(231,196,118,0.35)]" />
+                    <div>
+                        <p className="font-display text-2xl leading-none text-amber-100">Thoth</p>
+                        <p className="text-[11px] uppercase tracking-[0.2em] text-teal-200/80">Wisdom · Memory · Creation</p>
+                    </div>
+                    <button type="button" className="btn btn-ghost ml-auto !min-h-[44px] !px-3 lg:hidden" aria-label="Close menu" onClick={() => setSidebarOpen(false)}>✕</button>
+                </div>
+                <button type="button" className="btn btn-gold mt-3 w-full" onClick={newConversation}>＋ New conversation</button>
+                <div className="mt-3 flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-amber-300/[0.07] px-3 py-2.5">
+                    <span className="rounded-full border border-amber-300/50 bg-amber-300/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-100">Free plan</span>
+                    <span className="min-w-0 text-xs leading-snug text-stone-300">Seeker · {Math.min(usage.count, FREE_DAILY_LIMIT)}/{FREE_DAILY_LIMIT} messages today</span>
+                    <button type="button" className="ml-auto shrink-0 text-sm font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => { setView('pricing'); setSidebarOpen(false); }}>Upgrade</button>
+                </div>
+                <p className="label mt-6">Chambers — what Thoth does</p>
+                <nav className="flex flex-col gap-1" aria-label="Chambers">
+                    {CHAMBERS.map((c) => (
+                        <button key={c.key} type="button" onClick={() => chooseChamber(c.key)} aria-pressed={view === 'chat' && chamber === c.key}
+                            className={`flex min-h-[52px] items-center gap-3 rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'chat' && chamber === c.key ? 'border border-amber-300/60 bg-amber-300/10' : 'border border-transparent hover:bg-white/5'}`}>
+                            <span aria-hidden="true" className="text-xl">{c.icon}</span>
+                            <span>
+                                <span className="block font-semibold text-stone-50">{c.name}</span>
+                                <span className="block text-xs text-stone-400">{c.desc}</span>
+                            </span>
+                        </button>
+                    ))}
+                </nav>
+                <p className="label mt-6">Tools</p>
+                <nav className="flex flex-col gap-1" aria-label="Tools">
+                    {[['manuscript', '✍️ Manuscript studio'], ['codex', '📜 Codex panel'], ['alchemist', '⚗️ Alchemist panel']].map(([key, label]) => (
+                        <button key={key} type="button" onClick={() => openTool(key)} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">{label}</button>
+                    ))}
+                    <button type="button" onClick={() => { setView('meet'); setSidebarOpen(false); }} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🎬 Meet Thoth — videos</button>
+                    <button type="button" onClick={() => { setView('pricing'); setSidebarOpen(false); }} aria-pressed={view === 'pricing'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'pricing' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>💎 Plans &amp; pricing</button>
+                </nav>
+                {conversations.length > 0 && (
+                    <>
+                        <p className="label mt-6">Recent conversations</p>
+                        <ul className="flex flex-col gap-1">
+                            {conversations.slice(0, 6).map((c) => (
+                                <li key={c.id} className={`flex items-center gap-1 rounded-xl pr-1 ${activeChatId === c.id && view === 'chat' ? 'border border-amber-300/50 bg-amber-300/10' : 'border border-transparent hover:bg-white/5'}`}>
+                                    <button type="button" onClick={() => openConversation(c)} className="min-h-[48px] min-w-0 flex-1 px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 rounded-xl">
+                                        <span className="block truncate text-sm font-medium text-stone-100">{c.title}</span>
+                                        <span className="block text-[11px] uppercase tracking-wider text-stone-500">{CHAMBERS.find((x) => x.key === c.chamber)?.name || 'Speak with Thoth'}</span>
+                                    </button>
+                                    <button type="button" aria-label={`Rename conversation ${c.title}`} title="Rename" className="tap-link shrink-0 !px-2 text-stone-400" onClick={() => renameConversation(c)}>✎</button>
+                                    <button type="button" aria-label={`Delete conversation ${c.title}`} title="Delete" className="tap-link shrink-0 !px-2 text-stone-400" onClick={() => deleteConversation(c)}>🗑</button>
+                                </li>
+                            ))}
+                        </ul>
+                    </>
+                )}
+                <p className="label mt-6">Projects</p>
+                <ul className="flex flex-col gap-1">
+                    {projects.map((p) => (
+                        <li key={p.id}>
+                            <button type="button" onClick={() => { setActiveId(p.id); setView('studio'); setSidebarOpen(false); }} aria-pressed={project?.id === p.id}
+                                className={`flex min-h-[48px] w-full flex-col justify-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${project?.id === p.id ? 'border border-teal-300/50 bg-teal-300/10' : 'border border-transparent hover:bg-white/5'}`}>
+                                <span className="font-display text-lg leading-tight text-stone-50">{p.title}</span>
+                                <span className="text-[11px] uppercase tracking-wider text-teal-200/80">{p.type}</span>
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+                <p className="mt-auto pt-6 text-xs text-stone-500">Projects autosave in this browser. Demo replies until a live key is set on the server.</p>
+            </aside>
+            <main className="flex min-w-0 flex-1 flex-col">
+                <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
+                    <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : '✍️ Studio'}</p>
+                    <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn && window.speechSynthesis) window.speechSynthesis.cancel(); }} aria-pressed={voiceOn}>
+                        {voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off"}
+                    </button>
+                </header>
+                    {view === 'chat' && (
+                        <>
+                            <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8" aria-live="polite">
+                                <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+                                    {chat.length === 0 && (
+                                        <div className="flex flex-col items-center pt-4 text-center sm:pt-10">
+                                            <LogoStamp size={148} className="shadow-[0_0_44px_rgba(231,196,118,0.35)]" />
+                                            <h1 className="mt-5 !text-4xl text-amber-50 sm:!text-5xl">I am Thoth.</h1>
+                                            <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your code, your design, sacred geometry, or the deep questions underneath them all. Pick a chamber in the menu, or just ask.</p>
+                                            <p className="mt-4 rounded-full border border-amber-300/40 bg-amber-300/10 px-4 py-2 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
+                                            <div className="mt-6 flex flex-wrap justify-center gap-2" aria-label="Starter questions">
+                                                {activeChamber.starters.map((q) => (
+                                                    <button key={q} type="button" className="btn btn-ghost !rounded-full text-left" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                    {chat.map((m, i) => (
+                                        <div key={i} className={`flex gap-3 ${m.role === 'thoth' ? '' : 'flex-row-reverse'}`}>
+                                            {m.role === 'thoth' && <LogoStamp size={36} className="mt-1 shrink-0" />}
+                                            <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-[15px] leading-relaxed ${m.role === 'thoth' ? 'border border-amber-300/25 bg-white/[0.04] text-amber-50' : 'bg-teal-300/15 text-teal-50'}`}>
+                                                <span className="mb-1 block text-[11px] uppercase tracking-wider opacity-70">{m.role === 'thoth' ? '𓂀 Thoth' : 'You'}</span>
+                                                {m.text}
+                                                {m.role === 'thoth' && (
+                                                    <button type="button" onClick={() => copyReply(m.text, i)} className="mt-2 block text-xs font-semibold text-amber-200/80 underline cursor-pointer" aria-label="Copy Thoth's reply">
+                                                        {copiedIdx === i ? '✓ Copied' : '⧉ Copy reply'}
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {busy === 'speak' && <p className="pl-12 text-sm text-stone-400">Thoth is listening…</p>}
+                                </div>
+                            </div>
+                            <div className="border-t border-white/10 bg-[#0b1026]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
+                                <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
+                                    <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
+                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder="Ask Thoth…" value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
+                                    <button type="button" className="btn btn-ghost shrink-0 !px-3" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
+                                    <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
+                                </form>
+                                <p className="mx-auto mt-2 w-full max-w-3xl text-center text-xs text-stone-500">
+                                    Type or tap Talk. With voice on, Thoth speaks his answer aloud. · Free plan: {Math.min(usage.count, FREE_DAILY_LIMIT)} of {FREE_DAILY_LIMIT} messages today
+                                    {usage.count >= FREE_DAILY_LIMIT ? <> — demo replies keep flowing for now; <button type="button" className="font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => setView('pricing')}>see Scribe for unlimited</button></> : null}
+                                </p>
+                            </div>
+                        </>
+                    )}
+                    {view === 'pricing' && (
+                        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+                            <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
+                                <LogoStamp size={104} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
+                                <h1 className="mt-4 text-center !text-4xl text-amber-50 sm:!text-5xl">Choose your path</h1>
+                                <p className="mt-3 max-w-2xl text-center text-stone-300">Start free as a Seeker. When Thoth becomes part of your daily work, step up to Scribe or Polymath. Paid checkout is coming soon — join the waitlist and we will tell you the moment it opens. No card is taken today.</p>
+                                <div className="mt-6 flex rounded-full border border-white/15 bg-white/[0.04] p-1" role="group" aria-label="Billing period">
+                                    {[['monthly', 'Monthly'], ['annual', 'Annual · save ~25%']].map(([key, label]) => (
+                                        <button key={key} type="button" aria-pressed={billing === key} onClick={() => setBilling(key)}
+                                            className={`min-h-[44px] rounded-full px-4 py-2 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${billing === key ? 'bg-[#e7c476] text-[#241a05]' : 'text-stone-200'}`}>{label}</button>
+                                    ))}
+                                </div>
+                                <div className="mt-8 grid w-full gap-5 md:grid-cols-3">
+                                    {PLANS.map((plan) => (
+                                        <article key={plan.key} className={`card relative flex flex-col ${plan.popular ? 'border-amber-300/60 shadow-[0_0_36px_rgba(231,196,118,0.18)]' : ''}`}>
+                                            {plan.popular && <span className="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#e7c476] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#241a05]">Most popular</span>}
+                                            <h2 className="!text-3xl text-amber-50">{plan.name}</h2>
+                                            <p className="mt-1 text-sm text-teal-200/90">{plan.tagline}</p>
+                                            <p className="mt-5">
+                                                <span className="font-display text-5xl text-amber-50">${billing === 'annual' ? plan.annual : plan.monthly}</span>
+                                                <span className="text-stone-400"> / month</span>
+                                            </p>
+                                            <p className="mt-1 min-h-[20px] text-xs text-stone-500">{plan.monthly === 0 ? 'Free forever' : billing === 'annual' ? `Billed annually ($${plan.annual * 12}/year)` : 'Billed monthly · cancel anytime'}</p>
+                                            <ul className="mt-5 flex flex-col gap-2.5 text-[15px] text-stone-200">
+                                                {plan.features.map((f) => (
+                                                    <li key={f} className="flex gap-2"><span aria-hidden="true" className="text-[#e7c476]">✓</span><span>{f}</span></li>
+                                                ))}
+                                            </ul>
+                                            {plan.key === 'seeker' ? (
+                                                <button type="button" className="btn btn-ghost mt-7 w-full" onClick={openSpeak}>Current plan — start free</button>
+                                            ) : (
+                                                <button type="button" className="btn btn-gold mt-7 w-full" onClick={() => { setWaitlistPlan(plan.name); setWaitlistDone(''); }}>{plan.cta}</button>
+                                            )}
+                                        </article>
+                                    ))}
+                                </div>
+                                {waitlistPlan && (
+                                    <section className="card mt-8 w-full max-w-xl border-amber-300/40" aria-live="polite">
+                                        {waitlistDone ? (
+                                            <p className="text-center text-amber-100">𓂀 You are on the {waitlistDone} waitlist. We will email you when checkout opens — nothing has been charged.</p>
+                                        ) : (
+                                            <>
+                                                <h2 className="!text-2xl text-amber-50">{waitlistPlan} checkout is coming soon</h2>
+                                                <p className="mt-2 text-sm text-stone-300">Payments are not live yet, so there is no card form and nothing to pay today. Leave an email and we will notify you first. Your email is stored only in this browser for now.</p>
+                                                <form className="mt-4 flex flex-col gap-3 sm:flex-row" onSubmit={joinWaitlist}>
+                                                    <label htmlFor="waitlist-email" className="sr-only">Email for {waitlistPlan} waitlist</label>
+                                                    <input id="waitlist-email" type="email" required className="field min-w-0 grow" placeholder="you@example.com" value={waitlistEmail} onChange={(e) => setWaitlistEmail(e.target.value)} />
+                                                    <button type="submit" className="btn btn-gold shrink-0">Join waitlist</button>
+                                                </form>
+                                            </>
+                                        )}
+                                    </section>
+                                )}
+                                <p className="mt-8 max-w-2xl text-center text-xs text-stone-500">Honest note: Thoth is in demo mode until the live AI key is set on the server, and projects save in this browser until accounts and cloud saving arrive with Scribe. Prices shown are the planned launch prices.</p>
+                            </div>
+                        </div>
+                    )}
+                    {view === 'meet' && (
+                        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+                            <div className="mx-auto flex w-full max-w-5xl flex-col gap-14">
+            <section aria-labelledby="thoth-intro" className="pt-2 sm:pt-6">
+                <p className="text-xs uppercase tracking-[0.3em] text-teal-200/90">𓂀 Thoth AI — Your Living Codex Awaits</p>
+                <h2 id="thoth-intro" className="mt-3 text-amber-50">The Arrival of Thoth</h2>
+                <figure className="mt-5">
+                    <video
+                        src="/videos/thoth-intro.mp4"
+                        poster="/images/poster-thoth-intro.jpg"
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="aspect-video w-full rounded-3xl border border-amber-300/30 bg-black object-cover shadow-2xl"
+                        aria-label="Thoth AI cinematic introduction"
+                    />
+                    <figcaption className="mt-2 text-center text-sm text-stone-400">▶ Press play — the cinematic introduction to Thoth AI</figcaption>
+                </figure>
+            </section>
+            <section>
                 <div className="mb-8 grid items-center gap-6 sm:grid-cols-[1fr_320px]">
                     <div>
                 <p className="text-xs uppercase tracking-[0.3em] text-teal-200/90">𓂀 The Scribe&apos;s Studio</p>
@@ -326,12 +673,26 @@ export default function Page() {
                     and let the <strong className="text-teal-200">Project Alchemist</strong> turn ideas into buildable plans.
                     Named for Thoth, keeper of wisdom, and Seshat, keeper of memory and writing.
                 </p>
-                <div className="mt-7 flex flex-wrap gap-3">
-                    <a href="#studio" className="btn btn-gold no-underline">Open the Studio</a>
+                <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+                    <button type="button" onClick={openSpeak} className="btn btn-gold min-h-[56px] px-8 text-lg shadow-[0_8px_30px_rgba(231,196,118,0.35)]">
+                        🗣 Speak with Thoth — ask him anything
+                    </button>
                     <a href="#discern" className="btn btn-ghost no-underline">Discern my path</a>
                 </div>
+                <p className="mt-3 text-sm text-stone-400">Tap the gold button, type or talk, and Thoth answers — and speaks back.</p>
                     </div>
-                    <img src="/images/thoth-meditating.svg" alt="Thoth meditating in a black suit between golden hieroglyphs" className="w-full rounded-3xl border border-amber-300/30 object-cover shadow-2xl" />
+                    <figure>
+                        <video
+                            src="/videos/thoth-talking.mp4"
+                            poster="/images/thoth-meditating.svg"
+                            controls
+                            playsInline
+                            preload="metadata"
+                            className="aspect-square w-full rounded-3xl border border-amber-300/30 bg-black object-cover shadow-2xl"
+                            aria-label="Thoth introduces himself"
+                        />
+                        <figcaption className="mt-2 text-center text-sm text-stone-400">▶ Press play — Thoth introduces himself</figcaption>
+                    </figure>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <img src="/images/thoth-pyramids.svg" alt="Armored Thoth between black pyramids" className="h-36 w-full rounded-2xl border border-white/10 object-cover" />
@@ -341,6 +702,43 @@ export default function Page() {
                 </div>
             </section>
 
+            <section aria-labelledby="meet-thoth">
+                <h2 id="meet-thoth" className="text-amber-50">Meet Thoth</h2>
+                <p className="mt-2 max-w-3xl text-stone-300">Every chamber of one polymath mind. Press play on any of them — videos load only when you tap.</p>
+                <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                    {[
+                        ['/videos/thoth-scribe.mp4', '/images/poster-thoth-scribe.jpg', '✍️ The Scribe', 'Words become worlds — manuscripts, outlines, and chapters.'],
+                        ['/videos/thoth-writer.mp4', '/images/thoth-pyramids.svg', 'The Writer', 'Bring me your story — manuscripts and the living Codex.'],
+                        ['/videos/thoth-geometer.mp4', '/images/poster-thoth-geometer.jpg', '📐 The Geometer', 'Sacred geometry drawn in light — the pattern beneath all things.'],
+                        ['/videos/thoth-geometry-gold.mp4', '/images/poster-thoth-geometry-gold.jpg', 'The Golden Ratio', 'Phi, pi, and the mathematics of creation.'],
+                        ['/videos/thoth-geometry.mp4', '/images/thoth-obelisk.svg', 'Geometry & Mathematics', 'Deep study, made clear and beautiful.'],
+                        ['/videos/thoth-inventor.mp4', '/images/poster-thoth-inventor.jpg', '⚡ The Inventor', 'Future thinking in the spirit of Tesla.'],
+                        ['/videos/thoth-herald.mp4', '/images/poster-thoth-herald.jpg', '🎨 The Herald', 'Coding, graphic design, and promotion for your creation.'],
+                        ['/videos/thoth-builder.mp4', '/images/thoth-python.svg', 'The Builder', 'From manuscript to machine — code, design, and promotion.']
+                    ].map(([src, poster, title, blurb]) => (
+                        <figure key={src} className="card !p-3">
+                            <video src={src} poster={poster} controls playsInline preload="none" className="aspect-video w-full rounded-xl bg-black object-cover" aria-label={`${title} — Thoth commercial`} />
+                            <figcaption className="px-2 pb-2 pt-3">
+                                <span className="font-display text-xl text-amber-50">{title}</span>
+                                <span className="mt-1 block text-sm text-stone-400">{blurb}</span>
+                            </figcaption>
+                        </figure>
+                    ))}
+                    <figure className="card !p-3">
+                        <img src="/images/thoth-alchemist.jpg" alt="The Alchemist at work — a builder in a purple suit typing at a glowing keyboard against black marble" loading="lazy" className="aspect-video w-full rounded-xl bg-black object-cover" />
+                        <figcaption className="px-2 pb-2 pt-3">
+                            <span className="font-display text-xl text-amber-50">⚗️ The Alchemist at Work</span>
+                            <span className="mt-1 block text-sm text-stone-400">The builder in his element — turning ideas into working creations.</span>
+                        </figcaption>
+                    </figure>
+                </div>
+            </section>
+                            </div>
+                        </div>
+                    )}
+                    {view === 'studio' && (
+                        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+                            <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
             <section id="discern" className="card scroll-mt-8">
                 <h2 className="text-amber-50">Discern Creation Path</h2>
                 <p className="mt-2 text-stone-300">Tell Thoth what you want to create. It will recommend writing or building, and set up the project form for you.</p>
@@ -360,7 +758,6 @@ export default function Page() {
                 </div>
                 {discernMsg && <p className="mt-4 rounded-xl border border-teal-300/30 bg-teal-300/10 px-4 py-3 text-sm text-teal-100" role="status">{discernMsg}</p>}
             </section>
-
             <section id="studio" className="scroll-mt-8">
                 <div className="flex flex-wrap items-end justify-between gap-3">
                     <div>
@@ -389,7 +786,7 @@ export default function Page() {
                                             <span className="block font-display text-lg leading-tight text-stone-50">{p.title}</span>
                                             <span className="block text-xs uppercase tracking-wider text-teal-200/80">{p.type}</span>
                                         </button>
-                                        <button type="button" className="mt-2 text-xs text-red-300 underline cursor-pointer" onClick={() => deleteProject(p.id)}>
+                                        <button type="button" className="tap-link mt-1 text-sm text-red-300 underline" onClick={() => { if (window.confirm(`Delete project “${p.title}”? This cannot be undone.`)) deleteProject(p.id); }}>
                                             Delete project
                                         </button>
                                     </li>
@@ -455,9 +852,8 @@ export default function Page() {
                                 </div>
                             </div>
 
-                            <div className="mt-6 flex flex-wrap items-center gap-2" role="tablist" aria-label="Project workspace">
+                            <div className="mt-6 flex flex-wrap items-center gap-2 [&>button]:shrink-0" role="tablist" aria-label="Project workspace">
                                 {[
-                                    ['speak', '🗣 Speak with Thoth'],
                                     ['manuscript', 'Manuscript'],
                                     ['codex', 'Codex'],
                                     ['alchemist', 'Alchemist']
@@ -474,38 +870,8 @@ export default function Page() {
                                         {label}
                                     </button>
                                 ))}
-                                <button type="button" className="btn btn-ghost ml-auto" onClick={exportMarkdown}>Export Markdown</button>
+                                <button type="button" className="btn btn-ghost sm:ml-auto" onClick={exportMarkdown}>Export Markdown</button>
                             </div>
-
-                            {tab === 'speak' && (
-                                <div className="mt-6 flex flex-col gap-4">
-                                    <div className="flex items-center gap-4">
-                                        <img src="/images/thoth-obelisk.svg" alt="Thoth" className="h-16 w-16 rounded-full border border-amber-300/40 object-cover" />
-                                        <div>
-                                            <h3 className="text-amber-50">Speak with Thoth</h3>
-                                            <p className="text-sm text-stone-400">Type or use the mic where your browser supports it. Thoth answers here and, with voice on, speaks aloud. Demo replies until a live key is set on the server.</p>
-                                        </div>
-                                        <button type="button" className="btn btn-ghost ml-auto" onClick={() => { setVoiceOn((v) => !v); if (voiceOn && window.speechSynthesis) window.speechSynthesis.cancel(); }} aria-pressed={voiceOn}>
-                                            {voiceOn ? '🔊 Voice on' : '🔇 Voice off'}
-                                        </button>
-                                    </div>
-                                    <div className="flex max-h-96 flex-col gap-3 overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-4" aria-live="polite">
-                                        {chat.map((m, i) => (
-                                            <div key={i} className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm ${m.role === 'thoth' ? 'self-start border border-amber-300/30 bg-amber-300/10 text-amber-50' : 'self-end bg-teal-300/15 text-teal-50'}`}>
-                                                <span className="mb-1 block text-xs uppercase tracking-wider opacity-70">{m.role === 'thoth' ? '𓂀 Thoth' : 'You'}</span>
-                                                {m.text}
-                                            </div>
-                                        ))}
-                                        {busy === 'speak' && <p className="text-sm text-stone-400">Thoth is listening…</p>}
-                                    </div>
-                                    <form className="flex flex-col gap-3 sm:flex-row" onSubmit={sendChat}>
-                                        <label htmlFor="chat-input" className="sr-only">Speak to Thoth</label>
-                                        <input id="chat-input" className="field grow" placeholder="Ask Thoth anything — writing, code, design, sacred geometry…" value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
-                                        <button type="button" className="btn btn-ghost" onClick={listen} disabled={listening}>{listening ? '🎙 Listening…' : '🎙 Mic'}</button>
-                                        <button type="submit" className="btn btn-gold" disabled={!!busy || !chatInput.trim()}>Speak</button>
-                                    </form>
-                                </div>
-                            )}
 
                             {tab === 'manuscript' && (
                                 <div className="mt-6 flex flex-col gap-6">
@@ -567,7 +933,7 @@ export default function Page() {
                                                             <button
                                                                 type="button"
                                                                 className="btn btn-danger"
-                                                                onClick={() => updateProject({ chapters: project.chapters.filter((c) => c.id !== chapter.id) })}
+                                                                onClick={() => { if (window.confirm(`Delete “${chapter.title}” and its draft? This cannot be undone.`)) updateProject({ chapters: project.chapters.filter((c) => c.id !== chapter.id) }); }}
                                                             >
                                                                 Delete
                                                             </button>
@@ -648,8 +1014,8 @@ export default function Page() {
                                                 <p className="mt-2 text-sm text-stone-300">{entry.details}</p>
                                                 <button
                                                     type="button"
-                                                    className="mt-3 text-xs text-red-300 underline cursor-pointer"
-                                                    onClick={() => updateProject({ codex: project.codex.filter((e) => e.id !== entry.id) })}
+                                                    className="tap-link mt-2 text-sm text-red-300 underline"
+                                                    onClick={() => { if (window.confirm(`Delete Codex entry “${entry.name}”?`)) updateProject({ codex: project.codex.filter((e) => e.id !== entry.id) }); }}
                                                 >
                                                     Delete entry
                                                 </button>
@@ -726,6 +1092,10 @@ export default function Page() {
                     )}
                 </div>
             </section>
+                            </div>
+                        </div>
+                    )}
+            </main>
         </div>
     );
 }
