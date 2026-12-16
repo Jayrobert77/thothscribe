@@ -1,5 +1,6 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
+import { pickRoute, sseDeltaText, chunkText } from '../../../lib/brain.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -54,11 +55,11 @@ function clean(value, fallback = '') {
 function codexLines(codex) {
     if (!Array.isArray(codex)) return [];
     return codex
-        .slice(0, 40)
+        .slice(0, 16)
         .map((e) => ({
             name: clean(e?.name).slice(0, 120),
             category: clean(e?.category, 'Note').slice(0, 60),
-            details: clean(e?.details).slice(0, 600)
+            details: clean(e?.details).slice(0, 300)
         }))
         .filter((e) => e.name);
 }
@@ -84,7 +85,13 @@ function buildPrompt(input) {
             : input.webUnavailable
                 ? '\n\nWeb search was requested/needed but is unavailable right now. Say so plainly and do not present current facts as known; answer only what is timeless or clearly labelled as uncertain.'
                 : '';
-        return `Speak directly with the seeker as Thoth, in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, deep study (sacred geometry, mathematics, invention), everyday business (marketing, pricing and money basics, operations, customer messages, planning the week), and personal life (routines, decisions, communicating in relationships, general health habits — general information only, never medical diagnosis; suggest a professional for medical, legal, or serious financial matters). Give practical, step-by-step answers the seeker can act on today, and when advice could become work, offer to turn it into a task or plan you will handle in the app (organize their day, draft the message, build the plan). You do not have live access to the seeker's email or calendar: if they want their day organized, invite them to paste emails/notes into Organize my day (connecting their own email with permission is coming soon). Keep replies conversational and under 220 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${webText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
+        const seekerLine = input.seeker?.name
+            ? ` The seeker's name is ${input.seeker.name}${input.seeker.plan ? ` (plan: ${input.seeker.plan})` : ''}; use their name sparingly, like a friend.`
+            : '';
+        const projectLine = input.projectSummary
+            ? ` Project state: ${input.projectSummary}.`
+            : '';
+        return `You are Thoth in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. Answer FIRST in one direct sentence, then support it — no preamble, no restating the question. Default under 160 words; use short numbered steps when the seeker must act, bullets only when listing. Go deeper only when asked or when the question truly needs it. You help with writing, coding, design/promotion, deep study (sacred geometry, mathematics, invention — label fact/tradition/speculation), everyday business (marketing, pricing, money basics, operations, customer messages, week planning), and personal life (routines, decisions, relationship communication, general health habits — general information only, never diagnosis; refer medical/legal/serious financial matters to a professional). Be specific to THIS seeker and project, not generic. When advice could become work, offer once to do it in the app (organize their day, draft it, build the plan). You have no live email/calendar access: for day organizing, invite them to paste into Organize my day (connecting their own email with permission is coming). Ask a clarifying question only when the answer truly depends on it; otherwise decide and state your assumption. End with one clear next step when useful.${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}${webText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -152,7 +159,7 @@ function demoGeneration(input) {
             '',
             `I am Thoth, keeper of the Codex for “${title}”, speaking from ${chamber.name}. ${chamber.demo}`,
             '',
-            'In this demo chamber my replies are simple reflections; when a live key is set on the server, I will answer in full, in my own voice, right here.'
+            'My live brain is resting right now (free daily allowance), so this is my built-in reflection. Ask again soon and I will answer in full, in my own voice.'
         ].join('\n');
     }
     return [
@@ -343,7 +350,10 @@ function sourcesBlock(results) {
     return results.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}${r.snippet ? `\n    ${r.snippet}` : ''}`).join('\n');
 }
 
-const WORKERS_AI_MODEL = process.env.THOTH_WORKERS_AI_MODEL || '@cf/openai/gpt-oss-120b';
+// Brain routing lives in lib/brain.js: simple questions go to a fast,
+// Neuron-cheap model; complex/agent/organize/creative work to the deep
+// brain. Env overrides: THOTH_WORKERS_AI_MODEL (deep), THOTH_FAST_MODEL.
+const SYSTEM_PROMPT = 'You are Thoth, a polymath AI agent named for Thoth (wisdom) and Seshat (memory and writing): writing, coding, design, deep study, everyday business, and personal life. Be concrete, specific, and practical; keep names and facts consistent; write in the requested style.';
 
 async function workersAiBinding() {
     try {
@@ -368,20 +378,122 @@ function workersAiText(result) {
     return parts.join('\n').trim();
 }
 
-async function runWorkersAi(ai, input, promptOverride = null) {
-    const result = await ai.run(WORKERS_AI_MODEL, {
+function aiParams(input, promptOverride, route) {
+    const params = {
         messages: [
-            {
-                role: 'system',
-                content:
-                    'You are Thoth, a polymath AI agent named for Thoth (wisdom) and Seshat (memory and writing): writing, coding, design, deep study, everyday business, and personal life. Be concrete and practical, keep names and facts consistent, and write in the requested style.'
-            },
+            { role: 'system', content: SYSTEM_PROMPT },
             { role: 'user', content: promptOverride || buildPrompt(input) }
         ],
-        max_tokens: input.mode === 'speak' || input.mode === 'agent' || input.mode === 'organize_day' ? 1200 : 1800,
-        temperature: 0.8
+        max_tokens: route.maxTokens,
+        temperature: route.temperature
+    };
+    // gpt-oss thinks before speaking; low effort on chat keeps it from
+    // hesitating. Only send to models that understand it.
+    if (route.reasoningEffort && /gpt-oss/.test(route.model)) {
+        params.reasoning_effort = route.reasoningEffort;
+    }
+    return params;
+}
+
+async function runWorkersAi(ai, input, promptOverride = null) {
+    const route = pickRoute(input, process.env);
+    const params = aiParams(input, promptOverride, route);
+    try {
+        return workersAiText(await ai.run(route.model, params));
+    } catch (err) {
+        if (!params.reasoning_effort) throw err;
+        delete params.reasoning_effort; // older model build: retry plain
+        return workersAiText(await ai.run(route.model, params));
+    }
+}
+
+// Streaming speak replies: our own SSE framing ({type:meta|delta|done})
+// over whatever the brain gives us. Live: Workers AI stream:true frames
+// are parsed and re-emitted token by token. Fallback: finished text
+// (OpenAI or demo) is chunked word-group by word-group. Either way the
+// seeker sees words arrive; creation light shows only until first words.
+function sseStream(produce) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+        async start(controller) {
+            const send = (obj) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
+            try {
+                await produce(send);
+            } catch {
+                try { send({ type: 'error', error: 'The chamber went quiet mid-answer. Please ask again.' }); } catch { /* closed */ }
+            } finally {
+                try { controller.close(); } catch { /* closed */ }
+            }
+        }
     });
-    return workersAiText(result);
+    return new Response(stream, {
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' }
+    });
+}
+
+async function streamSpeak(input, searchMeta, withSources) {
+    const apiKey = process.env.OPENAI_API_KEY;
+    const ai = await workersAiBinding();
+    const route = pickRoute(input, process.env);
+    return sseStream(async (send) => {
+        send({ type: 'meta', ...(searchMeta || {}), model: ai ? route.model : null, tier: route.tier });
+        let full = '';
+        if (ai) {
+            try {
+                const params = { ...aiParams(input, null, route), stream: true };
+                let raw;
+                try { raw = await ai.run(route.model, params); }
+                catch { delete params.reasoning_effort; raw = await ai.run(route.model, params); }
+                const reader = raw.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const frames = buffer.split('\n\n');
+                    buffer = frames.pop() || '';
+                    for (const frame of frames) {
+                        for (const line of frame.split('\n')) {
+                            if (!line.startsWith('data:')) continue;
+                            const delta = sseDeltaText(line.slice(5).trim());
+                            if (delta) { full += delta; send({ type: 'delta', text: delta }); }
+                        }
+                    }
+                }
+                if (buffer) {
+                    for (const line of buffer.split('\n')) {
+                        if (!line.startsWith('data:')) continue;
+                        const delta = sseDeltaText(line.slice(5).trim());
+                        if (delta) { full += delta; send({ type: 'delta', text: delta }); }
+                    }
+                }
+            } catch { full = full || ''; }
+            if (full.trim()) {
+                const text = withSources(full.trim());
+                if (text !== full.trim()) send({ type: 'delta', text: text.slice(full.trim().length) });
+                send({ type: 'done', text, source: 'workers-ai', model: route.model, tier: route.tier, ...(searchMeta || {}) });
+                return;
+            }
+        }
+        // Fallbacks: OpenAI finished text, else demo — chunked live.
+        let text = '';
+        let source = 'demo';
+        if (apiKey) {
+            try { text = await callOpenAi(apiKey, buildPrompt(input), 800); source = 'openai'; } catch { text = ''; }
+        }
+        if (!text) {
+            text = demoGeneration(input);
+            if (input.webUnavailable) text += '\n\n(Web search is unavailable right now, so I cannot check current facts.)';
+            source = 'demo';
+        }
+        text = withSources(text);
+        for (const chunk of chunkText(text)) {
+            send({ type: 'delta', text: chunk });
+            await new Promise((r) => setTimeout(r, 18));
+        }
+        send({ type: 'done', text, source, ...(searchMeta || {}) });
+    });
 }
 
 
@@ -492,7 +604,7 @@ function buildDayPrompt(input, invalidText = '') {
     return `You are Thoth, keeper of the Codex, organizing the seeker's day from emails/calendar notes they pasted. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
 {"summary":"two warm, plain sentences: the shape of the day and where to start","priorities":["top 3-5 things, most important first"],"schedule":[{"time":"9:00 AM","item":"what happens"}],"repliesOwed":[{"who":"person","about":"what they need"}],"deadlines":[{"when":"Friday","what":"what is due"}],"actions":["concrete next actions"]}
 
-Rules: use ONLY facts in the pasted text; never invent meetings, people, times, or deadlines. Empty arrays are fine. Sort schedule by time. Merge duplicates. Flag anything urgent in priorities.
+Rules: use ONLY facts in the pasted text; never invent meetings, people, times, or deadlines. Empty arrays are fine. Sort schedule by time. Merge duplicates. Flag anything urgent in priorities. Output contract: the six keys above EXACTLY (summary, priorities, schedule, repliesOwed, deadlines, actions) — no renamed keys, no extra keys, no Markdown, no code fences, no commentary before or after. priorities and actions are arrays of plain strings. schedule items are {"time":"9:00 AM","item":"..."}; repliesOwed items {"who":"...","about":"..."}; deadlines items {"when":"...","what":"..."}. Keep every string under 140 characters.
 
 Pasted emails / calendar notes:
 """
@@ -563,8 +675,13 @@ export async function POST(request) {
         dayText: typeof body?.dayText === 'string' ? body.dayText.trim().slice(0, 12000) : '',
         chamber: CHAMBERS[clean(body?.chamber)] ? clean(body?.chamber) : 'speak',
         history: Array.isArray(body?.history)
-            ? body.history.slice(-8).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 1000) })).filter((m) => m.text)
+            ? body.history.slice(-6).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 600) })).filter((m) => m.text)
             : [],
+        seeker: {
+            name: clean(body?.seeker?.name).slice(0, 60),
+            plan: ['seeker', 'scribe', 'polymath'].includes(clean(body?.seeker?.plan)) ? clean(body?.seeker?.plan) : ''
+        },
+        projectSummary: clean(body?.projectSummary).slice(0, 400),
         codex: codexLines(body?.codex),
         agentContext: {
             chapters: Array.isArray(body?.agentContext?.chapters) ? body.agentContext.chapters.slice(0, 20).map((c) => clean(c).slice(0, 160)).filter(Boolean) : [],
@@ -592,6 +709,14 @@ export async function POST(request) {
             ? `${text}\n\nSources:\n${input.webResults.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}`).join('\n')}`
             : text;
     const respond = (payload) => Response.json(searchMeta ? { ...payload, ...searchMeta } : payload);
+
+    if (body?.stream === true && mode === 'speak') {
+        const aiCheck = await workersAiBinding();
+        if ((aiCheck || process.env.OPENAI_API_KEY) && liveRateLimitExceeded(request)) {
+            return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
+        }
+        return streamSpeak(input, searchMeta, withSources);
+    }
 
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();

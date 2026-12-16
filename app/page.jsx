@@ -216,6 +216,7 @@ export default function Page() {
     const [dayPlan, setDayPlan] = useState(null);
     const [daySaved, setDaySaved] = useState(false);
     const [settlingCtx, setSettlingCtx] = useState(null);
+    const [streamingText, setStreamingText] = useState(null);
     const creationSpinRef = useRef(0);
     const lastCreationCtxRef = useRef(null);
     const [signup, setSignup] = useState({ name: '', email: '', phone: '', plan: 'seeker', consent: false });
@@ -427,7 +428,9 @@ export default function Page() {
                 premise: proj?.premise || '',
                 style: proj?.style || '',
                 arc: proj?.arc || '',
-                codex: proj?.codex || [],
+                codex: (proj?.codex || []).slice(0, 16).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 300) })),
+                seeker: registered ? { name: registered.name, plan: registered.plan } : undefined,
+                projectSummary: proj ? `outline ${proj.outline ? 'written' : 'not yet'}; chapters ${proj.chapters?.filter((c) => c.content).length || 0}/${proj.chapters?.length || 0} drafted${proj.chapters?.length ? ` (${proj.chapters.slice(0, 6).map((c) => c.title).join('; ')})` : ''}; Codex ${proj.codex?.length || 0} entries; plans ${(proj.plans || []).length}` : '',
                 ...extra
             })
         });
@@ -834,6 +837,62 @@ export default function Page() {
         speakAloud(plan.reply);
     }
 
+    // Streaming chat: words appear as Thoth thinks them. Creation light
+    // plays only until the first words land. Falls back to plain JSON
+    // generation if streaming is unavailable for any reason.
+    async function streamSpeak(message, history) {
+        setBusy('speak'); setError(''); setStreamingText('');
+        const proj = project || blankProject();
+        try {
+            const res = await fetch('/api/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    mode: 'speak', stream: true, message, history, chamber, search: searchOn,
+                    title: proj.title, type: proj.type, premise: proj.premise, style: proj.style, arc: proj.arc,
+                    codex: (proj.codex || []).slice(0, 16).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 300) })),
+                    seeker: registered ? { name: registered.name, plan: registered.plan } : undefined,
+                    projectSummary: `outline ${proj.outline ? 'written' : 'not yet'}; chapters ${proj.chapters?.filter((c) => c.content).length || 0}/${proj.chapters?.length || 0} drafted; Codex ${proj.codex?.length || 0} entries`
+                })
+            });
+            if (!res.ok || !res.body || !(res.headers.get('content-type') || '').includes('text/event-stream')) {
+                throw new Error('stream unavailable');
+            }
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let full = '';
+            let done = null;
+            for (;;) {
+                const { done: eof, value } = await reader.read();
+                if (eof) break;
+                buffer += decoder.decode(value, { stream: true });
+                const frames = buffer.split('\n\n');
+                buffer = frames.pop() || '';
+                for (const frame of frames) {
+                    for (const line of frame.split('\n')) {
+                        if (!line.startsWith('data:')) continue;
+                        try {
+                            const evt = JSON.parse(line.slice(5).trim());
+                            if (evt.type === 'delta' && evt.text) { full += evt.text; setStreamingText(full); }
+                            if (evt.type === 'done') done = evt;
+                            if (evt.type === 'error') throw new Error(evt.error);
+                        } catch (err) { if (err.message && !err.message.includes('JSON')) throw err; }
+                    }
+                }
+            }
+            if (done?.text) return done;
+            if (full.trim()) return { text: full.trim(), sources: done?.sources || [] };
+            throw new Error('empty stream');
+        } catch {
+            setStreamingText(null);
+            return generate('speak', { message, history, chamber, search: searchOn }, true);
+        } finally {
+            setStreamingText(null);
+            setBusy('');
+        }
+    }
+
     async function sendChat(e, preset) {
         e?.preventDefault();
         const message = (preset || chatInput).trim();
@@ -851,7 +910,7 @@ export default function Page() {
             await runAgent(message, history);
             return;
         }
-        const data = await generate('speak', { message, history, chamber, search: searchOn }, true);
+        const data = await streamSpeak(message, history);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
         speakAloud(reply);
@@ -1098,7 +1157,16 @@ export default function Page() {
                                             </div>
                                         </div>
                                     ))}
-                                    {(busy === 'speak' || busy === 'agent') && (creationLightOn && liveCreationCtx
+                                    {streamingText ? (
+                                        <div className="flex gap-3" aria-live="polite">
+                                            <ThothMark size={36} className="mt-1 shrink-0" />
+                                            <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl border border-amber-300/25 bg-white/[0.04] px-4 py-3 text-[15px] leading-relaxed text-amber-50">
+                                                <span className="mb-1 block text-[11px] uppercase tracking-wider opacity-70">𓂀 Thoth</span>
+                                                {streamingText.replace(/\n\nSources:[\s\S]*$/, '')}<span className="streaming-caret" aria-hidden="true" />
+                                            </div>
+                                        </div>
+                                    ) : null}
+                                    {((busy === 'speak' && !streamingText) || busy === 'agent') && (creationLightOn && liveCreationCtx
                                         ? <CreationLight context={liveCreationCtx} />
                                         : busy === 'agent'
                                             ? <p className="flex items-center gap-3 pl-12 text-sm text-teal-200" role="status"><img src="/images/poster-thoth-agent.jpg" alt="" className="h-11 w-11 rounded-xl border border-teal-300/40 object-cover" />{agentStatus || '🤖 Thoth is working…'}</p>

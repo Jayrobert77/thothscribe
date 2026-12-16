@@ -142,3 +142,7 @@
         animation: none;
     }
 }
+
+.streaming-caret{display:inline-block;width:8px;height:1em;margin-left:2px;vertical-align:text-bottom;background:linear-gradient(180deg,#f6d98a,#d4a437);border-radius:2px;box-shadow:0 0 8px rgba(246,217,138,.8);animation:thoth-caret 0.9s ease-in-out infinite}
+@keyframes thoth-caret{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion: reduce){.streaming-caret{animation:none}}
