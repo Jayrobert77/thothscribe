@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogoStamp } from '../components/logo-stamp';
 import { ThothMark } from '../components/thoth-mark';
+import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 
 const STORAGE_KEY = 'thoth-projects-v1';
 const CONVERSATIONS_KEY = 'thoth-conversations-v1';
@@ -63,6 +64,7 @@ function sampleProject() {
             { id: uid(), name: 'The Fragments', category: 'Lore', details: 'Thirteen pieces of one teaching, each found in a different season of life.' }
         ],
         alchemist: { idea: '', style: '', context: '', output: '' },
+        plans: [],
         updatedAt: Date.now()
     };
 }
@@ -79,6 +81,7 @@ function blankProject(fields = {}) {
         chapters: [],
         codex: [],
         alchemist: { idea: '', style: '', context: '', output: '' },
+        plans: [],
         updatedAt: Date.now()
     };
 }
@@ -114,6 +117,8 @@ export default function Page() {
     const [chatInput, setChatInput] = useState('');
     const [voiceOn, setVoiceOn] = useState(true);
     const [searchOn, setSearchOn] = useState(false);
+    const [agentOn, setAgentOn] = useState(false);
+    const [agentStatus, setAgentStatus] = useState('');
     const [registered, setRegistered] = useState(null);
     const [signup, setSignup] = useState({ name: '', email: '', phone: '', plan: 'seeker', consent: false });
     const [signupErrors, setSignupErrors] = useState({});
@@ -298,33 +303,38 @@ export default function Page() {
         });
     }
 
+    async function apiGenerate(mode, proj, extra = {}) {
+        const res = await fetch('/api/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                mode,
+                title: proj?.title || 'Untitled',
+                type: proj?.type || 'Novel',
+                premise: proj?.premise || '',
+                style: proj?.style || '',
+                arc: proj?.arc || '',
+                codex: proj?.codex || [],
+                ...extra
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Generation failed (${res.status}).`);
+        return data;
+    }
+
     async function generate(mode, extra = {}, returnMeta = false) {
         if (!project) return null;
         setBusy(mode);
         setError('');
         setNotice('');
         try {
-            const res = await fetch('/api/generate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    mode,
-                    title: project.title,
-                    type: project.type,
-                    premise: project.premise,
-                    style: project.style,
-                    arc: project.arc,
-                    codex: project.codex,
-                    ...extra
-                })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || `Generation failed (${res.status}).`);
+            const data = await apiGenerate(mode, project, extra);
             setNotice(
                 data.warning ||
-                    (data.source === 'openai'
+                    (data.source === 'openai' || data.source === 'workers-ai'
                         ? 'Generated with live AI. Review and edit before you rely on it.'
-                        : 'Demo generation (no server API key set) — built from your premise, style, and Codex.')
+                        : 'Demo generation (no live brain) — built from your premise, style, and Codex.')
             );
             return returnMeta ? data : data.text;
         } catch (err) {
@@ -459,6 +469,174 @@ export default function Page() {
         setSidebarOpen(false);
     }
 
+
+    // --- Agent mode: Thoth does the work, not just talks -----------------
+    // The server returns an allowlisted JSON plan; execution happens here
+    // against the seeker's own project state. No delete, no external
+    // actions (email/post/pay) in v1 — promo is draft-and-save only.
+    function commitProject(working) {
+        setProjects((prev) => (prev.some((x) => x.id === working.id)
+            ? prev.map((x) => (x.id === working.id ? working : x))
+            : [working, ...prev]));
+        setActiveId(working.id);
+    }
+
+    async function executeAgentActions(plan) {
+        let working = project
+            ? { ...project, chapters: [...project.chapters], codex: [...project.codex], plans: [...(project.plans || [])], alchemist: { ...project.alchemist } }
+            : blankProject();
+        const results = [];
+        let pendingView = null;
+        const labels = {
+            create_project: 'Creating project', generate_outline: 'Generating outline', add_chapter: 'Adding chapter',
+            generate_chapter: 'Writing chapter', add_codex: 'Adding to Codex', save_note: 'Saving note',
+            create_task_plan: 'Building task plan', summarize_project: 'Summarising project',
+            build_alchemist_plan: 'Building Alchemist plan', draft_promo: 'Drafting promo copy',
+            export_manuscript: 'Exporting manuscript', open_tool: 'Opening tool', switch_chamber: 'Switching chamber'
+        };
+        for (let i = 0; i < plan.actions.length; i++) {
+            const action = sanitizeAction(plan.actions[i]);
+            if (!action) {
+                results.push({ type: 'unknown', label: 'Skipped an action Thoth is not allowed to take', detail: 'Only in-app actions are permitted; nothing was deleted or sent anywhere.', ok: false });
+                continue;
+            }
+            setAgentStatus(`🤖 Thoth is working… step ${i + 1}/${plan.actions.length}: ${labels[action.type] || action.type}`);
+            try {
+                const a = action.args;
+                let label = labels[action.type];
+                let detail = '';
+                if (action.type === 'create_project') {
+                    working = blankProject(a);
+                    commitProject(working);
+                    label = `Created project “${working.title}”`;
+                    detail = `${working.type} · now your active project`;
+                } else if (action.type === 'generate_outline') {
+                    const data = await apiGenerate('outline', working);
+                    working = { ...working, outline: data.text, updatedAt: Date.now() };
+                    commitProject(working);
+                    label = `Generated outline for “${working.title}”`;
+                    detail = `${wordCount(data.text)} words · in the Manuscript studio`;
+                } else if (action.type === 'add_chapter') {
+                    working = { ...working, chapters: [...working.chapters, { id: uid(), title: a.title, summary: a.summary, content: '' }], updatedAt: Date.now() };
+                    commitProject(working);
+                    label = `Added chapter “${a.title}”`;
+                } else if (action.type === 'generate_chapter') {
+                    let chapter = working.chapters.find((c) => a.chapterTitle && c.title.toLowerCase().includes(a.chapterTitle.toLowerCase()))
+                        || working.chapters.find((c) => !c.content)
+                        || null;
+                    if (!chapter) {
+                        chapter = { id: uid(), title: a.chapterTitle || `Chapter ${working.chapters.length + 1}`, summary: a.summary, content: '' };
+                        working = { ...working, chapters: [...working.chapters, chapter] };
+                    }
+                    const previous = working.chapters.filter((c) => c.id !== chapter.id).map((c) => `${c.title}: ${c.summary}`).join('\n');
+                    const data = await apiGenerate('chapter', working, { summary: a.summary || chapter.summary || chapter.title, previous });
+                    working = { ...working, chapters: working.chapters.map((c) => (c.id === chapter.id ? { ...c, content: data.text } : c)), updatedAt: Date.now() };
+                    commitProject(working);
+                    label = `Wrote “${chapter.title}”`;
+                    detail = `${wordCount(data.text)} words drafted · in the Manuscript studio`;
+                } else if (action.type === 'add_codex') {
+                    const fresh = a.entries.filter((e) => !working.codex.some((x) => x.name.toLowerCase() === e.name.toLowerCase()));
+                    working = { ...working, codex: [...working.codex, ...fresh.map((e) => ({ id: uid(), ...e }))], updatedAt: Date.now() };
+                    commitProject(working);
+                    label = `Added ${fresh.length} Codex ${fresh.length === 1 ? 'entry' : 'entries'}`;
+                    detail = fresh.map((e) => e.name).join(', ') || 'Already in the Codex';
+                } else if (action.type === 'save_note') {
+                    working = { ...working, codex: [...working.codex, { id: uid(), name: a.title, category: 'Note', details: a.details }], updatedAt: Date.now() };
+                    commitProject(working);
+                    label = `Saved note “${a.title}” to the Codex`;
+                } else if (action.type === 'create_task_plan') {
+                    const entry = { id: uid(), title: a.title, steps: a.steps, createdAt: Date.now() };
+                    working = {
+                        ...working,
+                        plans: [entry, ...(working.plans || [])],
+                        codex: [...working.codex, { id: uid(), name: a.title, category: 'Note', details: a.steps.map((step, n) => `${n + 1}. ${step}`).join('\n') }],
+                        updatedAt: Date.now()
+                    };
+                    commitProject(working);
+                    label = `Created plan “${a.title}”`;
+                    detail = a.steps.map((step, n) => `${n + 1}. ${step}`).join('\n');
+                } else if (action.type === 'summarize_project') {
+                    const drafted = working.chapters.filter((c) => c.content).length;
+                    const words = wordCount(working.outline) + working.chapters.reduce((sum, c) => sum + wordCount(c.content), 0);
+                    label = `Summarised “${working.title}”`;
+                    detail = `${working.type} · premise: ${working.premise || '(none yet)'} · outline: ${working.outline ? 'yes' : 'not yet'} · chapters drafted: ${drafted}/${working.chapters.length} · Codex entries: ${working.codex.length} · plans: ${(working.plans || []).length} · ~${words} words so far. Next step: ${!working.outline ? 'generate the outline' : drafted < working.chapters.length ? 'draft the next chapter' : 'export or promote the work'}.`;
+                } else if (action.type === 'build_alchemist_plan') {
+                    const idea = a.idea || working.premise || working.title;
+                    const data = await apiGenerate('alchemist', working, { idea, style: a.style || working.style, context: a.context });
+                    working = { ...working, alchemist: { idea, style: a.style, context: a.context, output: data.text }, updatedAt: Date.now() };
+                    commitProject(working);
+                    label = 'Built the Alchemist plan';
+                    detail = `${wordCount(data.text)} words · MVP, stack, scaffold and first tasks in the Alchemist panel`;
+                } else if (action.type === 'draft_promo') {
+                    let text = a.text;
+                    if (!text) {
+                        const data = await apiGenerate('speak', working, {
+                            chamber: 'herald', history: [],
+                            message: `Draft a short ${a.platform || 'social'} launch post about ${a.topic || working.title}. One hook, two vivid lines, one call to action. Return only the post text.`
+                        });
+                        text = data.text;
+                    }
+                    working = { ...working, codex: [...working.codex, { id: uid(), name: `Promo draft: ${a.topic || working.title}`, category: 'Note', details: text }], updatedAt: Date.now() };
+                    commitProject(working);
+                    label = 'Drafted promo copy and saved it to the Codex';
+                    detail = `${text.slice(0, 220)}${text.length > 220 ? '…' : ''} (draft only — nothing posted)`;
+                } else if (action.type === 'export_manuscript') {
+                    exportMarkdown(working);
+                    label = `Exported “${working.title}” as Markdown`;
+                    detail = 'Check your downloads';
+                } else if (action.type === 'open_tool') {
+                    pendingView = a.tool;
+                    label = `Opened ${a.tool}`;
+                } else if (action.type === 'switch_chamber') {
+                    setChamber(a.chamber);
+                    pendingView = 'chat';
+                    label = `Switched to the ${CHAMBERS.find((c) => c.key === a.chamber)?.name || a.chamber} chamber`;
+                }
+                results.push({ type: action.type, label, detail, ok: true });
+            } catch (err) {
+                results.push({ type: action.type, label: `${labels[action.type] || action.type} failed`, detail: err.message || 'Something went wrong.', ok: false });
+            }
+        }
+        if (pendingView) {
+            if (['manuscript', 'codex', 'alchemist'].includes(pendingView)) { setTab(pendingView); setView('studio'); }
+            else setView(pendingView);
+        }
+        return results;
+    }
+
+    async function runAgent(message, history) {
+        setBusy('agent');
+        setAgentStatus('🤖 Thoth is planning…');
+        setError('');
+        let plan = null;
+        try {
+            const data = await apiGenerate('agent', project || blankProject(), {
+                message, history, chamber,
+                agentContext: {
+                    chapters: (project?.chapters || []).map((c) => c.title),
+                    codexNames: (project?.codex || []).map((e) => e.name),
+                    hasOutline: !!project?.outline
+                }
+            });
+            plan = sanitizePlan(data.plan);
+            if (data.warning) setNotice(data.warning);
+        } catch {
+            plan = null;
+        }
+        if (!plan) plan = demoAgentPlan(message, { title: project?.title });
+        if (!plan) {
+            const reply = 'I could not turn that into a task I can do inside the app yet. I can create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export — try one of the 🤖 starter tasks.';
+            setChat((prev) => [...prev, { role: 'thoth', text: reply, actions: [] }]);
+            setBusy(''); setAgentStatus('');
+            speakAloud(reply);
+            return;
+        }
+        const results = await executeAgentActions(plan);
+        setChat((prev) => [...prev, { role: 'thoth', text: plan.reply, actions: results }]);
+        setBusy(''); setAgentStatus('');
+        speakAloud(plan.reply);
+    }
+
     async function sendChat(e, preset) {
         e?.preventDefault();
         const message = (preset || chatInput).trim();
@@ -472,6 +650,10 @@ export default function Page() {
         });
         setChat((prev) => [...prev, { role: 'seeker', text: message }]);
         setChatInput('');
+        if (agentOn || detectAgentIntent(message)) {
+            await runAgent(message, history);
+            return;
+        }
         const data = await generate('speak', { message, history, chamber, search: searchOn }, true);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
@@ -494,7 +676,8 @@ export default function Page() {
         rec.start();
     }
 
-    function exportMarkdown() {
+    function exportMarkdown(projArg) {
+        const project = (projArg && projArg.title ? projArg : null) || projects.find((p) => p.id === activeId) || projects[0] || null;
         if (!project) return;
         const lines = [
             `# ${project.title}`,
@@ -633,6 +816,14 @@ export default function Page() {
                                                     <button key={q} type="button" className="btn btn-ghost !rounded-full text-left" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
                                                 ))}
                                             </div>
+                                            <p className="mt-8 text-sm font-semibold uppercase tracking-[0.2em] text-teal-200/90">🤖 Agent — ask Thoth to DO something</p>
+                                            <video src="/videos/thoth-agent.mp4" poster="/images/poster-thoth-agent.jpg" controls playsInline preload="none" className="mt-4 aspect-square w-full max-w-[320px] rounded-3xl border border-teal-300/30 bg-black object-cover shadow-2xl" aria-label="Thoth the working agent — meditating, rising, and presenting his work" />
+                                            <p className="mt-2 max-w-xl text-sm text-stone-400">Thoth can create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export — right here in the app. He never deletes or acts outside the app.</p>
+                                            <div className="mt-4 flex flex-wrap justify-center gap-2" aria-label="Agent starter tasks">
+                                                {AGENT_CHIPS.map((q) => (
+                                                    <button key={q} type="button" className="btn !rounded-full border border-teal-300/50 bg-teal-300/10 text-left text-teal-50" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
+                                                ))}
+                                            </div>
                                         </div>
                                     )}
                                     {chat.map((m, i) => (
@@ -649,6 +840,22 @@ export default function Page() {
                                                         ))}
                                                     </span>
                                                 )}
+                                                {m.actions?.length > 0 && (
+                                                    <span className="mt-3 block rounded-xl border border-teal-300/30 bg-teal-300/[0.07] px-3 py-2.5">
+                                                        <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-teal-200">🤖 Actions taken</span>
+                                                        {m.actions.map((act, ai) => (
+                                                            <span key={ai} className="mb-1.5 block text-sm">
+                                                                <span>{act.ok ? '✅' : '⚠️'} {act.label}</span>
+                                                                {act.detail && <span className="mt-0.5 block whitespace-pre-wrap text-xs text-stone-300">{act.detail}</span>}
+                                                            </span>
+                                                        ))}
+                                                        <span className="mt-2 flex flex-wrap gap-2">
+                                                            <button type="button" className="rounded-full border border-amber-300/50 px-3 py-1.5 text-xs font-semibold text-amber-100 cursor-pointer" onClick={() => openTool('manuscript')}>Open Manuscript</button>
+                                                            <button type="button" className="rounded-full border border-amber-300/50 px-3 py-1.5 text-xs font-semibold text-amber-100 cursor-pointer" onClick={() => openTool('codex')}>Open Codex</button>
+                                                            <button type="button" className="rounded-full border border-amber-300/50 px-3 py-1.5 text-xs font-semibold text-amber-100 cursor-pointer" onClick={() => openTool('alchemist')}>Open Alchemist</button>
+                                                        </span>
+                                                    </span>
+                                                )}
                                                 {m.role === 'thoth' && (
                                                     <button type="button" onClick={() => copyReply(m.text, i)} className="mt-2 block text-xs font-semibold text-amber-200/80 underline cursor-pointer" aria-label="Copy Thoth's reply">
                                                         {copiedIdx === i ? '✓ Copied' : '⧉ Copy reply'}
@@ -658,15 +865,17 @@ export default function Page() {
                                         </div>
                                     ))}
                                     {busy === 'speak' && <p className="pl-12 text-sm text-stone-400">{searchOn ? '🔎 Searching the web…' : 'Thoth is thinking…'}</p>}
+                                    {busy === 'agent' && <p className="flex items-center gap-3 pl-12 text-sm text-teal-200" role="status"><img src="/images/poster-thoth-agent.jpg" alt="" className="h-11 w-11 rounded-xl border border-teal-300/40 object-cover" />{agentStatus || '🤖 Thoth is working…'}</p>}
                                 </div>
                             </div>
                             <div className="border-t border-white/10 bg-[#0b1026]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
-                                <div className="mx-auto mb-2 flex w-full max-w-3xl">
+                                <div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
+                                    <button type="button" aria-pressed={agentOn} onClick={() => setAgentOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${agentOn ? 'border-amber-300/70 bg-amber-300/15 text-amber-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🤖 Agent: {agentOn ? 'On — ask Thoth to DO something' : 'Off'}</button>
                                     <button type="button" aria-pressed={searchOn} onClick={() => setSearchOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${searchOn ? 'border-teal-300/70 bg-teal-300/15 text-teal-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🔎 Search the web: {searchOn ? 'On' : 'Off'}</button>
                                 </div>
                                 <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
                                     <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
-                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder="Ask Thoth…" value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
+                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={agentOn ? "Give Thoth a task…" : "Ask Thoth…"} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
                                     <button type="button" className="btn btn-ghost shrink-0 !px-3" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
                                     <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
                                 </form>
@@ -857,6 +1066,7 @@ export default function Page() {
                 <p className="mt-2 max-w-3xl text-stone-300">Every chamber of one polymath mind. Press play on any of them — videos load only when you tap.</p>
                 <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                     {[
+                        ['/videos/thoth-agent.mp4', '/images/poster-thoth-agent.jpg', '🤖 The Working Agent', 'Give Thoth a task and watch him get it done — projects, outlines, chapters, Codex, plans, and exports.'],
                         ['/videos/thoth-scribe.mp4', '/images/poster-thoth-scribe.jpg', '✍️ The Scribe', 'Words become worlds — manuscripts, outlines, and chapters.'],
                         ['/videos/thoth-writer.mp4', '/images/thoth-pyramids.svg', 'The Writer', 'Bring me your story — manuscripts and the living Codex.'],
                         ['/videos/thoth-geometer.mp4', '/images/poster-thoth-geometer.jpg', '📐 The Geometer', 'Sacred geometry drawn in light — the pattern beneath all things.'],
@@ -1020,7 +1230,7 @@ export default function Page() {
                                         {label}
                                     </button>
                                 ))}
-                                <button type="button" className="btn btn-ghost sm:ml-auto" onClick={exportMarkdown}>Export Markdown</button>
+                                <button type="button" className="btn btn-ghost sm:ml-auto" onClick={() => exportMarkdown()}>Export Markdown</button>
                             </div>
 
                             {tab === 'manuscript' && (

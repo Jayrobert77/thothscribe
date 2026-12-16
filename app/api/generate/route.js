@@ -1,3 +1,5 @@
+import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
+
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
 // API key needed, runs on the account's daily free Neuron allocation and
@@ -16,7 +18,7 @@ const CHAMBERS = {
     herald: { name: 'The Herald', role: 'graphic design and promotion: covers, pitches, presenting the work to the world', demo: 'In the Herald chamber we present the work to the world: covers, pitches, and promotion. Tell me what you are releasing and who it is for, and I will help you say it in one unforgettable sentence.' }
 };
 
-const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak']);
+const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak', 'agent']);
 const MAX = 4000;
 
 // Cost guard: when a live OPENAI_API_KEY is set, this public endpoint spends
@@ -365,7 +367,7 @@ function workersAiText(result) {
     return parts.join('\n').trim();
 }
 
-async function runWorkersAi(ai, input) {
+async function runWorkersAi(ai, input, promptOverride = null) {
     const result = await ai.run(WORKERS_AI_MODEL, {
         messages: [
             {
@@ -373,12 +375,106 @@ async function runWorkersAi(ai, input) {
                 content:
                     'You are Thoth, an AI codex builder and manuscript engine named for Thoth (wisdom) and Seshat (memory and writing). Be concrete, keep names and facts consistent, and write in the requested style.'
             },
-            { role: 'user', content: buildPrompt(input) }
+            { role: 'user', content: promptOverride || buildPrompt(input) }
         ],
-        max_tokens: input.mode === 'speak' ? 900 : 1800,
+        max_tokens: input.mode === 'speak' || input.mode === 'agent' ? 900 : 1800,
         temperature: 0.8
     });
     return workersAiText(result);
+}
+
+
+// --- Agent mode -----------------------------------------------------------
+// Thoth as a working agent: the model returns a strict JSON plan
+// {reply, actions:[{type,args}]} using ONLY allowlisted in-app actions
+// (lib/agent.js). The client validates again and executes against the
+// seeker's own project state. No delete, no external actions in v1.
+
+function buildAgentPrompt(input, invalidText = '') {
+    const ctx = input.agentContext || {};
+    const repair = invalidText
+        ? `\n\nYour previous answer was not valid JSON in the required shape:\n${invalidText.slice(0, 800)}\nReturn ONLY corrected JSON this time.`
+        : '';
+    return `You are Thoth acting as a working agent inside the Thoth app. The seeker asked you to DO something. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
+{"reply":"one or two warm sentences telling the seeker what you did","actions":[{"type":"...","args":{...}}]}
+
+Allowed action types and args (use ONLY these; never invent others; never delete anything; never email, post, pay, or act outside the app):
+- create_project {title,type:"Novel|Memoir|Spiritual book|Course|App idea",premise,style,arc}
+- generate_outline {}
+- add_chapter {title,summary}
+- generate_chapter {chapterTitle,summary}
+- add_codex {entries:[{name,category:"Character|Place|Lore|Timeline|Theme|Note",details}]}
+- save_note {title,details}
+- create_task_plan {title,steps:["...",...]}
+- summarize_project {}
+- build_alchemist_plan {idea,style,context}
+- draft_promo {topic,platform,text} (draft-and-save only; include the drafted text)
+- export_manuscript {}
+- open_tool {tool:"manuscript|codex|alchemist|meet|pricing|signup"}
+- switch_chamber {chamber:"speak|scribe|codex|alchemist|geometer|inventor|herald"}
+
+Plan multi-step work in order (e.g. create_project then add_codex then generate_outline). At most 8 actions. If the request cannot be done with these actions, return {"reply":"honest explanation of what you cannot do yet and what you can do instead","actions":[]}.
+
+Current project: "${input.title}" (${input.type}). Premise: ${input.premise || '(none yet)'}
+Chapters: ${ctx.chapters?.length ? ctx.chapters.join('; ') : '(none)'}
+Codex entries: ${ctx.codexNames?.length ? ctx.codexNames.join(', ') : '(none)'}
+Has outline: ${ctx.hasOutline ? 'yes' : 'no'}
+
+Seeker's task: ${input.message}${repair}`;
+}
+
+async function callOpenAi(apiKey, prompt, maxTokens = 900) {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+            model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+            temperature: 0.4,
+            max_tokens: maxTokens,
+            messages: [
+                { role: 'system', content: 'You are Thoth, an AI codex builder and manuscript engine. Follow output-format instructions exactly.' },
+                { role: 'user', content: prompt }
+            ]
+        })
+    });
+    if (!res.ok) throw new Error(`OpenAI ${res.status}`);
+    const data = await res.json();
+    return data?.choices?.[0]?.message?.content?.trim() || '';
+}
+
+async function handleAgent(request, input) {
+    const apiKey = process.env.OPENAI_API_KEY;
+    const ai = await workersAiBinding();
+    const fallback = (source, warning) => {
+        const plan = demoAgentPlan(input.message, { title: input.title }) || {
+            reply: 'I can do a lot inside the app — create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export. Tell me the task in those terms and I will get it done. I cannot delete anything or act outside the app yet.',
+            actions: []
+        };
+        return Response.json({ text: plan.reply, plan, source, ...(warning ? { warning } : {}) });
+    };
+    if (!ai && !apiKey) return fallback('demo-agent');
+    if (liveRateLimitExceeded(request)) {
+        return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
+    }
+    let invalidText = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const prompt = buildAgentPrompt(input, invalidText);
+            let text = '';
+            let source = '';
+            if (ai) {
+                try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; } catch { /* fall through */ }
+            }
+            if (!text && apiKey) { text = await callOpenAi(apiKey, prompt); source = 'openai'; }
+            if (!text) return fallback('demo-agent', 'Thoth\'s live brain is resting; used the built-in agent instead.');
+            const plan = parseAgentPlan(text) || sanitizePlan(null);
+            if (plan) return Response.json({ text: plan.reply, plan, source });
+            invalidText = text; // retry once with a repair prompt
+        } catch {
+            return fallback('demo-agent', 'Thoth\'s live brain is resting; used the built-in agent instead.');
+        }
+    }
+    return fallback('demo-agent', 'The live plan was not usable; used the built-in agent instead.');
 }
 
 export async function POST(request) {
@@ -391,7 +487,7 @@ export async function POST(request) {
 
     const mode = clean(body?.mode);
     if (!MODES.has(mode)) {
-        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', or 'speak'." }, { status: 400 });
+        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', 'speak', or 'agent'." }, { status: 400 });
     }
 
     const input = {
@@ -411,9 +507,16 @@ export async function POST(request) {
             ? body.history.slice(-8).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 1000) })).filter((m) => m.text)
             : [],
         codex: codexLines(body?.codex),
+        agentContext: {
+            chapters: Array.isArray(body?.agentContext?.chapters) ? body.agentContext.chapters.slice(0, 20).map((c) => clean(c).slice(0, 160)).filter(Boolean) : [],
+            codexNames: Array.isArray(body?.agentContext?.codexNames) ? body.agentContext.codexNames.slice(0, 40).map((c) => clean(c).slice(0, 120)).filter(Boolean) : [],
+            hasOutline: body?.agentContext?.hasOutline === true
+        },
         webResults: [],
         webUnavailable: false
     };
+
+    if (mode === 'agent') return handleAgent(request, input);
 
     // Web search for speak mode when the question needs current facts or
     // the seeker toggled "Search the web" on.
