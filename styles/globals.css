@@ -76,3 +76,69 @@
         @apply block text-xs font-semibold uppercase tracking-[0.14em] text-teal-100/80 mb-1.5;
     }
 }
+
+
+/* Creation light — cinematic working state while Thoth creates */
+.creation-light {
+    animation: creation-rise 0.7s ease-out both;
+}
+.creation-light-settling {
+    animation: creation-settle 0.55s ease-in both;
+    pointer-events: none;
+}
+.creation-light-ring {
+    position: relative;
+    border-radius: 1.5rem;
+    padding: 2px;
+    background: linear-gradient(135deg, rgba(231,196,118,0.9), rgba(43,220,210,0.35), rgba(231,196,118,0.9));
+    background-size: 220% 220%;
+    animation: creation-glow 2.6s ease-in-out infinite;
+    overflow: hidden;
+}
+.creation-light-veil {
+    position: absolute;
+    inset: 0;
+    border-radius: 1.5rem;
+    background: linear-gradient(to top, rgba(5,6,20,0.88) 0%, rgba(5,6,20,0.25) 42%, transparent 65%),
+        radial-gradient(ellipse at center, transparent 55%, rgba(231,196,118,0.16) 100%);
+    pointer-events: none;
+}
+.creation-light-line {
+    animation: creation-rise 0.6s ease-out both;
+}
+.creation-light-shimmer {
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.14);
+    overflow: hidden;
+}
+.creation-light-shimmer span {
+    display: block;
+    height: 100%;
+    width: 45%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, #e7c476, #2bdcd2, transparent);
+    animation: creation-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes creation-rise {
+    from { opacity: 0; transform: translateY(14px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes creation-settle {
+    from { opacity: 1; transform: scale(1); filter: brightness(1.25); }
+    to { opacity: 0; transform: scale(0.985); filter: brightness(1); }
+}
+@keyframes creation-glow {
+    0%, 100% { background-position: 0% 50%; box-shadow: 0 0 26px rgba(231,196,118,0.35), 0 18px 44px rgba(0,0,0,0.5); }
+    50% { background-position: 100% 50%; box-shadow: 0 0 52px rgba(231,196,118,0.6), 0 18px 44px rgba(0,0,0,0.5); }
+}
+@keyframes creation-shimmer {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(240%); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .creation-light, .creation-light-settling, .creation-light-ring,
+    .creation-light-line, .creation-light-shimmer span {
+        animation: none;
+    }
+}

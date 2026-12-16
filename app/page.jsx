@@ -4,6 +4,26 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogoStamp } from '../components/logo-stamp';
 import { ThothMark } from '../components/thoth-mark';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
+import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
+
+const SAMPLE_INBOX = `From: Maria Chen <maria@brightpath.example>
+Subject: Q3 launch review — need your sign-off today
+Hi Jay, the launch deck is ready. Please review and approve the final slides before our 2:00 PM review call. The client deadline is Friday, and this is urgent — they need the signed agreement by tomorrow.
+
+From: Devon Blake <devon@supplier.example>
+Subject: Invoice #1042 due
+Friendly reminder: invoice #1042 for $480 is due tomorrow. Please pay or let me know if there is an issue. Can you reply to confirm?
+
+From: Coach Rivera <rivera@wellness.example>
+Subject: Saturday session + your goals
+Confirming our session Saturday at 9:00 AM. Please reply to confirm, and bring your updated personal goals list. Also, book your follow-up before the end of the month.
+
+Calendar notes:
+9:30 AM team standup — bring yesterday's numbers
+12:00 PM lunch with Sam — discuss the new hire
+4:30 PM dentist appointment
+Call the bank about the business account this afternoon
+Prepare the customer thank-you messages before 5:00 PM`;
 
 const STORAGE_KEY = 'thoth-projects-v1';
 const CONVERSATIONS_KEY = 'thoth-conversations-v1';
@@ -90,6 +110,77 @@ function wordCount(text) {
     return (text || '').trim() ? (text || '').trim().split(/\s+/).length : 0;
 }
 
+
+const CREATION_LIGHT_KEY = 'thoth-creation-light-v1';
+// Jay's creation-light footage, named by content. Muted loops shown while
+// Thoth thinks / searches / forges — never blocking the actual answer.
+const CREATION_VIDEOS = {
+    building: { src: '/videos/thoth-creating-building.mp4', poster: '/images/poster-thoth-creating-building.jpg', label: 'Thoth building — hands on the keys, code and design in light' },
+    thinking: { src: '/videos/thoth-creating-thinking.mp4', poster: '/images/poster-thoth-creating-thinking.jpg', label: 'Thoth thinking — sacred geometry turning in gold light' },
+    forging: { src: '/videos/thoth-creating-forging.mp4', poster: '/images/poster-thoth-creating-forging.jpg', label: 'Thoth forging — the armored keeper rising between the pyramids' },
+    consulting: { src: '/videos/thoth-creating-consulting.mp4', poster: '/images/poster-thoth-creating-consulting.jpg', label: 'Thoth consulting the Codex — rising from meditation in golden light' }
+};
+const CREATION_POOLS = {
+    search: ['consulting', 'thinking'],
+    agent: ['forging', 'building', 'consulting'],
+    writing: ['consulting', 'thinking'],
+    building: ['building', 'forging'],
+    thinking: ['thinking', 'consulting', 'forging']
+};
+const CREATION_LINES = {
+    search: ['🔎 Searching the web of knowledge…', 'Consulting distant scrolls…', 'Weighing the sources in the balance…', 'Bringing back what is true…'],
+    agent: ['Forging your creation…', 'Hands in the light, work underway…', 'Building it step by step…', 'The Codex remembers every piece…'],
+    writing: ['Consulting the Codex…', 'The Scribe dips his reed in light…', 'Words gathering like stars…', 'Shaping the next passage…'],
+    building: ['The Alchemist is at the forge…', 'Turning idea into working form…', 'Code and design in golden light…', 'Assembling the creation…'],
+    thinking: ['Consulting the Codex…', 'Turning the question in the light…', 'Tracing the pattern beneath it…', 'Gathering wisdom for you…']
+};
+
+function CreationLight({ context, settling = false }) {
+    const [cinematic, setCinematic] = useState(false);
+    const [lineIdx, setLineIdx] = useState(0);
+    const [posterOnly, setPosterOnly] = useState(false);
+    const video = CREATION_VIDEOS[context.video] || CREATION_VIDEOS.thinking;
+    const lines = CREATION_LINES[context.kind] || CREATION_LINES.thinking;
+
+    useEffect(() => {
+        // Quick answers stay quick: the cinema only rises if Thoth is
+        // still working after ~1.2s. It never delays the answer itself.
+        const t = setTimeout(() => setCinematic(true), 1200);
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const conn = navigator.connection;
+        const saver = conn?.saveData || /(^|-)2g$/.test(conn?.effectiveType || '');
+        setPosterOnly(Boolean(reduced || saver));
+        return () => clearTimeout(t);
+    }, []);
+    useEffect(() => {
+        if (!cinematic) return undefined;
+        const iv = setInterval(() => setLineIdx((i) => i + 1), 2400);
+        return () => clearInterval(iv);
+    }, [cinematic]);
+
+    if (!cinematic && !settling) {
+        return <p className="pl-12 text-sm text-stone-400" role="status">{context.status || lines[0]}</p>;
+    }
+    const line = context.status || lines[lineIdx % lines.length];
+    return (
+        <div className={`creation-light ml-12 max-w-[85%] sm:max-w-md ${settling ? 'creation-light-settling' : ''}`} role="status" aria-label={line}>
+            <div className="creation-light-ring">
+                {posterOnly ? (
+                    <img src={video.poster} alt="" className="aspect-[16/10] w-full rounded-3xl object-cover" />
+                ) : (
+                    <video key={video.src} src={video.src} poster={video.poster} autoPlay muted loop playsInline preload="auto"
+                        className="aspect-[16/10] w-full rounded-3xl bg-black object-cover" aria-label={video.label} />
+                )}
+                <div className="creation-light-veil" aria-hidden="true" />
+                <div className="absolute inset-x-0 bottom-0 p-4">
+                    <p key={line} className="creation-light-line font-display text-xl leading-snug text-amber-50 drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">{line}</p>
+                    <div className="creation-light-shimmer mt-3" aria-hidden="true"><span /></div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
 export default function Page() {
     const [projects, setProjects] = useState([]);
     const [activeId, setActiveId] = useState(null);
@@ -120,6 +211,13 @@ export default function Page() {
     const [agentOn, setAgentOn] = useState(false);
     const [agentStatus, setAgentStatus] = useState('');
     const [registered, setRegistered] = useState(null);
+    const [creationLightOn, setCreationLightOn] = useState(true);
+    const [dayText, setDayText] = useState('');
+    const [dayPlan, setDayPlan] = useState(null);
+    const [daySaved, setDaySaved] = useState(false);
+    const [settlingCtx, setSettlingCtx] = useState(null);
+    const creationSpinRef = useRef(0);
+    const lastCreationCtxRef = useRef(null);
     const [signup, setSignup] = useState({ name: '', email: '', phone: '', plan: 'seeker', consent: false });
     const [signupErrors, setSignupErrors] = useState({});
     const [signupDone, setSignupDone] = useState(null);
@@ -155,7 +253,22 @@ export default function Page() {
             if (savedUsage && savedUsage.date === today) setUsage(savedUsage);
             else setUsage({ date: today, count: 0 });
         } catch { /* keep in-memory defaults */ }
+        try {
+            if (localStorage.getItem(CREATION_LIGHT_KEY) === 'off') setCreationLightOn(false);
+        } catch { /* default on */ }
         setLoaded(true);
+        // Warm the two most likely creation-light clips (metadata only)
+        // after the seeker's first interaction — never on page load.
+        const warm = () => {
+            ['thinking', 'forging'].forEach((k) => {
+                const link = document.createElement('link');
+                link.rel = 'preload'; link.as = 'video'; link.href = CREATION_VIDEOS[k].src;
+                document.head.appendChild(link);
+            });
+        };
+        window.addEventListener('pointerdown', warm, { once: true });
+        window.addEventListener('keydown', warm, { once: true });
+        return () => { window.removeEventListener('pointerdown', warm); window.removeEventListener('keydown', warm); };
     }, []);
 
     useEffect(() => {
@@ -464,9 +577,71 @@ export default function Page() {
     }
 
     function openTool(toolTab) {
+        if (toolTab === 'organize') { setView('organize'); setSidebarOpen(false); return; }
+        if (['meet', 'pricing', 'signup'].includes(toolTab)) { setView(toolTab); setSidebarOpen(false); return; }
         setTab(toolTab);
         setView('studio');
         setSidebarOpen(false);
+    }
+
+    // --- Day organizer (Stage 1: paste/import your own email) ------------
+    // Privacy: pasted text is sent once to build the plan and is not
+    // stored server-side beyond the request. No passwords, ever. Stage 2
+    // (connect your own Gmail with permission) comes later via OAuth.
+    async function organizeDay(textArg) {
+        const text = (textArg ?? dayText).trim();
+        if (text.length < 20) { setError('Paste a little more of your emails or calendar notes — or tap “Try the sample inbox”.'); return null; }
+        setBusy('organize'); setError(''); setDaySaved(false);
+        try {
+            const data = await apiGenerate('organize_day', project || blankProject(), { dayText: text });
+            const plan = sanitizeDayPlan(data.dayPlan);
+            if (!plan) throw new Error('Thoth could not build a plan from that text. Try pasting the emails with their subjects.');
+            setDayPlan(plan);
+            if (data.warning) setNotice(data.warning);
+            // Save as task plan + Codex note on the active project.
+            const title = `📅 Day plan — ${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}`;
+            const steps = [
+                ...plan.priorities.map((x) => `⭐ ${x}`),
+                ...plan.schedule.map((x) => `🕐 ${x.time ? `${x.time} — ` : ''}${x.item}`),
+                ...plan.repliesOwed.map((x) => `✉️ Reply to ${x.who || 'sender'}: ${x.about}`),
+                ...plan.deadlines.map((x) => `⏰ ${x.when ? `${x.when} — ` : ''}${x.what}`),
+                ...plan.actions.map((x) => `✅ ${x}`)
+            ].slice(0, 20);
+            const base = project || blankProject();
+            commitProject({
+                ...base,
+                plans: [{ id: uid(), title, steps, createdAt: Date.now() }, ...(base.plans || [])],
+                codex: [...base.codex, { id: uid(), name: title, category: 'Note', details: formatDayPlan(plan) }],
+                updatedAt: Date.now()
+            });
+            setDaySaved(true);
+            return plan;
+        } catch (err) {
+            setError(err.message || 'The day organizer could not finish. Check your connection and try again.');
+            return null;
+        } finally { setBusy(''); }
+    }
+
+    function importDayFile(e) {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        file.text().then((text) => {
+            let out = text;
+            if (/\.ics$/i.test(file.name) || text.includes('BEGIN:VCALENDAR')) {
+                // Cheap .ics read: event summaries + start times as notes.
+                const events = [];
+                let summary = ''; let start = '';
+                text.split(/\r?\n/).forEach((line) => {
+                    if (line.startsWith('SUMMARY')) summary = line.split(':').slice(1).join(':').trim();
+                    if (line.startsWith('DTSTART')) start = line.split(':').pop().trim();
+                    if (line.startsWith('END:VEVENT') && summary) { events.push(`Calendar: ${summary}${start ? ` (${start})` : ''}`); summary = ''; start = ''; }
+                });
+                out = events.join('\n') || text;
+            }
+            setDayText((prev) => (prev ? `${prev}\n\n${out}` : out).slice(0, 12000));
+            setNotice(`Imported ${file.name} — review it below, then tap Organize my day.`);
+        }).catch(() => setError('That file could not be read. Paste the text instead.'));
+        e.target.value = '';
     }
 
 
@@ -492,7 +667,7 @@ export default function Page() {
             generate_chapter: 'Writing chapter', add_codex: 'Adding to Codex', save_note: 'Saving note',
             create_task_plan: 'Building task plan', summarize_project: 'Summarising project',
             build_alchemist_plan: 'Building Alchemist plan', draft_promo: 'Drafting promo copy',
-            export_manuscript: 'Exporting manuscript', open_tool: 'Opening tool', switch_chamber: 'Switching chamber'
+            export_manuscript: 'Exporting manuscript', open_tool: 'Opening tool', switch_chamber: 'Switching chamber', organize_day: 'Organizing your day'
         };
         for (let i = 0; i < plan.actions.length; i++) {
             const action = sanitizeAction(plan.actions[i]);
@@ -584,6 +759,28 @@ export default function Page() {
                     exportMarkdown(working);
                     label = `Exported “${working.title}” as Markdown`;
                     detail = 'Check your downloads';
+                } else if (action.type === 'organize_day') {
+                    if (a.text && a.text.length >= 20) {
+                        const data = await apiGenerate('organize_day', working, { dayText: a.text });
+                        const plan = sanitizeDayPlan(data.dayPlan);
+                        if (!plan) throw new Error('Could not build a day plan from the pasted text.');
+                        setDayPlan(plan); setDaySaved(true);
+                        const title = `📅 Day plan — ${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}`;
+                        working = {
+                            ...working,
+                            plans: [{ id: uid(), title, steps: plan.actions.slice(0, 20), createdAt: Date.now() }, ...(working.plans || [])],
+                            codex: [...working.codex, { id: uid(), name: title, category: 'Note', details: formatDayPlan(plan) }],
+                            updatedAt: Date.now()
+                        };
+                        commitProject(working);
+                        pendingView = 'organize';
+                        label = 'Organized your day';
+                        detail = formatDayPlan(plan).slice(0, 600);
+                    } else {
+                        pendingView = 'organize';
+                        label = 'Opened the day organizer';
+                        detail = 'Paste your emails or calendar notes — or try the sample inbox — and Thoth will build your plan.';
+                    }
                 } else if (action.type === 'open_tool') {
                     pendingView = a.tool;
                     label = `Opened ${a.tool}`;
@@ -716,6 +913,35 @@ export default function Page() {
 
     const activeChamber = CHAMBERS.find((c) => c.key === chamber) || CHAMBERS[0];
 
+    // --- Creation light: cinematic working state -------------------------
+    function creationContext() {
+        let kind = 'thinking';
+        if (busy === 'agent') kind = 'agent';
+        else if (busy === 'organize' || (busy === 'speak' && searchOn)) kind = 'search';
+        else if (busy === 'outline' || busy === 'chapter' || chamber === 'scribe' || chamber === 'codex') kind = 'writing';
+        else if (busy === 'alchemist' || chamber === 'alchemist' || chamber === 'herald') kind = 'building';
+        const pool = CREATION_POOLS[kind];
+        const video = pool[creationSpinRef.current % pool.length];
+        const status = busy === 'agent' && agentStatus ? agentStatus : '';
+        return { kind, video, status };
+    }
+    const creationBusy = ['speak', 'agent', 'outline', 'chapter', 'alchemist', 'organize'].includes(busy);
+    useEffect(() => {
+        if (creationBusy) {
+            creationSpinRef.current += 1; // rotate footage between tasks
+            setSettlingCtx(null);
+        } else if (lastCreationCtxRef.current) {
+            // Light settles as the answer reveals; answer is never delayed.
+            setSettlingCtx(lastCreationCtxRef.current);
+            lastCreationCtxRef.current = null;
+            const t = setTimeout(() => setSettlingCtx(null), 550);
+            return () => clearTimeout(t);
+        }
+        return undefined;
+    }, [creationBusy]);
+    const liveCreationCtx = creationBusy ? creationContext() : null;
+    if (liveCreationCtx) lastCreationCtxRef.current = liveCreationCtx;
+
     return (
         <div id="top" className="flex h-dvh w-full overflow-hidden bg-[radial-gradient(ellipse_at_top,#232a52_0%,#0b1026_55%)]">
             {sidebarOpen && <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
@@ -735,6 +961,7 @@ export default function Page() {
                     <button type="button" className="btn mt-3 w-full border border-amber-300/60 bg-amber-300/10 text-amber-100" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up free</button>
                 )}
                 <button type="button" className="btn btn-ghost mt-2 w-full" onClick={hearThothVoice}>🔊 Hear Thoth&apos;s voice</button>
+                <button type="button" className="btn btn-ghost mt-2 w-full" aria-pressed={creationLightOn} onClick={() => { const next = !creationLightOn; setCreationLightOn(next); try { localStorage.setItem(CREATION_LIGHT_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } }}>✨ Creation light: {creationLightOn ? 'On' : 'Off'}</button>
                 <div className="mt-3 flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-amber-300/[0.07] px-3 py-2.5">
                     <span className="rounded-full border border-amber-300/50 bg-amber-300/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-100">Free plan</span>
                     <span className="min-w-0 text-xs leading-snug text-stone-300">Seeker · {Math.min(usage.count, FREE_DAILY_LIMIT)}/{FREE_DAILY_LIMIT} messages today</span>
@@ -758,6 +985,7 @@ export default function Page() {
                     {[['manuscript', '✍️ Manuscript studio'], ['codex', '📜 Codex panel'], ['alchemist', '⚗️ Alchemist panel']].map(([key, label]) => (
                         <button key={key} type="button" onClick={() => openTool(key)} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">{label}</button>
                     ))}
+                    <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📅 Organize my day</button>
                     <button type="button" onClick={() => { setView('meet'); setSidebarOpen(false); }} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🎬 Meet Thoth — videos</button>
                     <button type="button" onClick={() => { setView('pricing'); setSidebarOpen(false); }} aria-pressed={view === 'pricing'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'pricing' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>💎 Plans &amp; pricing</button>
                 </nav>
@@ -795,7 +1023,7 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : '✍️ Studio'}</p>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : '✍️ Studio'}</p>
                     <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); } }} aria-pressed={voiceOn}>
                         {voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off"}
                     </button>
@@ -808,7 +1036,7 @@ export default function Page() {
                                         <div className="flex flex-col items-center pt-4 text-center sm:pt-10">
                                             <ThothMark size={148} className="shadow-[0_0_44px_rgba(231,196,118,0.35)]" />
                                             <h1 className="mt-5 !text-4xl text-amber-50 sm:!text-5xl">I am Thoth.</h1>
-                                            <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your code, your design, sacred geometry, or the deep questions underneath them all. Pick a chamber in the menu, or just ask.</p>
+                                            <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your business, your personal goals, your code and design, sacred geometry, or the deep questions underneath them all. Ask for advice, or give me a task and I will get it done. Pick a chamber in the menu, or just ask.</p>
                                             <p className="mt-4 rounded-full border border-amber-300/40 bg-amber-300/10 px-4 py-2 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
                                             {!registered && <button type="button" className="btn btn-gold mt-5" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up with email &amp; phone</button>}
                                             <div className="mt-6 flex flex-wrap justify-center gap-2" aria-label="Starter questions">
@@ -819,9 +1047,15 @@ export default function Page() {
                                             <p className="mt-8 text-sm font-semibold uppercase tracking-[0.2em] text-teal-200/90">🤖 Agent — ask Thoth to DO something</p>
                                             <video src="/videos/thoth-agent.mp4" poster="/images/poster-thoth-agent.jpg" controls playsInline preload="none" className="mt-4 aspect-square w-full max-w-[320px] rounded-3xl border border-teal-300/30 bg-black object-cover shadow-2xl" aria-label="Thoth the working agent — meditating, rising, and presenting his work" />
                                             <p className="mt-2 max-w-xl text-sm text-stone-400">Thoth can create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export — right here in the app. He never deletes or acts outside the app.</p>
+                                            <p className="mt-8 text-sm font-semibold uppercase tracking-[0.2em] text-amber-200/90">💼 Everyday business &amp; personal life</p>
+                                            <div className="mt-3 flex flex-wrap justify-center gap-2" aria-label="Business and personal starter questions">
+                                                {['Help me plan my business week', 'Draft a message to a difficult customer', 'Organize my personal goals', 'How do I price my work without undercharging?', 'Help me build a morning routine that sticks'].map((q) => (
+                                                    <button key={q} type="button" className="btn btn-ghost !rounded-full text-left" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
+                                                ))}
+                                            </div>
                                             <div className="mt-4 flex flex-wrap justify-center gap-2" aria-label="Agent starter tasks">
                                                 {AGENT_CHIPS.map((q) => (
-                                                    <button key={q} type="button" className="btn !rounded-full border border-teal-300/50 bg-teal-300/10 text-left text-teal-50" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
+                                                    <button key={q} type="button" className="btn !rounded-full border border-teal-300/50 bg-teal-300/10 text-left text-teal-50" disabled={!!busy} onClick={() => (q.startsWith('📅') ? openTool('organize') : sendChat(null, q))}>{q}</button>
                                                 ))}
                                             </div>
                                         </div>
@@ -864,8 +1098,12 @@ export default function Page() {
                                             </div>
                                         </div>
                                     ))}
-                                    {busy === 'speak' && <p className="pl-12 text-sm text-stone-400">{searchOn ? '🔎 Searching the web…' : 'Thoth is thinking…'}</p>}
-                                    {busy === 'agent' && <p className="flex items-center gap-3 pl-12 text-sm text-teal-200" role="status"><img src="/images/poster-thoth-agent.jpg" alt="" className="h-11 w-11 rounded-xl border border-teal-300/40 object-cover" />{agentStatus || '🤖 Thoth is working…'}</p>}
+                                    {(busy === 'speak' || busy === 'agent') && (creationLightOn && liveCreationCtx
+                                        ? <CreationLight context={liveCreationCtx} />
+                                        : busy === 'agent'
+                                            ? <p className="flex items-center gap-3 pl-12 text-sm text-teal-200" role="status"><img src="/images/poster-thoth-agent.jpg" alt="" className="h-11 w-11 rounded-xl border border-teal-300/40 object-cover" />{agentStatus || '🤖 Thoth is working…'}</p>
+                                            : <p className="pl-12 text-sm text-stone-400">{searchOn ? '🔎 Searching the web…' : 'Thoth is thinking…'}</p>)}
+                                    {creationLightOn && settlingCtx && !(busy === 'speak' || busy === 'agent') && <CreationLight context={settlingCtx} settling />}
                                 </div>
                             </div>
                             <div className="border-t border-white/10 bg-[#0b1026]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
@@ -887,12 +1125,44 @@ export default function Page() {
                         </>
                     )}
 
+
+                    {view === 'organize' && (
+                        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+                            <div className="mx-auto flex w-full max-w-3xl flex-col">
+                                <h1 className="text-center !text-4xl text-amber-50">📅 Organize my day</h1>
+                                <p className="mt-3 text-center text-stone-300">Paste your emails or calendar notes and Thoth will build your day: <strong className="text-amber-100">priorities, timeline, replies you owe, deadlines, and action items</strong> — then save it as a plan you can follow.</p>
+                                <p className="mt-3 rounded-2xl border border-teal-300/30 bg-teal-300/[0.07] px-4 py-3 text-sm leading-relaxed text-teal-100">🔒 <strong>Your email stays yours.</strong> Today you paste or import it yourself; the text is processed only to build your plan and is <strong>not stored on the server</strong> beyond that request. Thoth will <strong>never ask for your password</strong>. Connecting your own Gmail with your permission is coming soon — paste works right now, for any user.</p>
+                                <label htmlFor="day-text" className="label mt-6">Your emails / calendar notes</label>
+                                <textarea id="day-text" className="field w-full" rows={10} placeholder="Paste emails here (with From/Subject lines if you can), or today's calendar notes…" value={dayText} onChange={(e) => setDayText(e.target.value.slice(0, 12000))} />
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                    <button type="button" className="btn btn-gold grow" disabled={busy === 'organize'} onClick={() => organizeDay()}>{busy === 'organize' ? 'Thoth is organizing…' : '📅 Organize my day'}</button>
+                                    <button type="button" className="btn btn-ghost" onClick={() => { setDayText(SAMPLE_INBOX); setNotice('Sample inbox loaded — tap Organize my day to see Thoth work.'); }}>Try the sample inbox</button>
+                                    <label className="btn btn-ghost cursor-pointer">Import .txt / .ics<input type="file" accept=".txt,.ics,text/plain,text/calendar" className="sr-only" onChange={importDayFile} /></label>
+                                </div>
+                                {creationLightOn && liveCreationCtx && busy === 'organize' && <div className="mt-5 [&>.creation-light]:ml-0 [&>.creation-light]:max-w-none"><CreationLight context={liveCreationCtx} /></div>}
+                                {error && <p className="mt-4 rounded-xl border border-red-300/40 bg-red-300/10 px-4 py-3 text-sm text-red-100" role="alert">{error}</p>}
+                                {notice && <p className="mt-4 rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-3 text-sm text-amber-100" role="status">{notice}</p>}
+                                {dayPlan && (
+                                    <section className="card mt-6" aria-live="polite" aria-label="Your day plan">
+                                        <h2 className="!text-3xl text-amber-50">Your day, organized</h2>
+                                        {dayPlan.summary && <p className="mt-2 text-stone-200">{dayPlan.summary}</p>}
+                                        {dayPlan.priorities.length > 0 && (<><h3 className="mt-5 text-amber-100">⭐ Top priorities</h3><ol className="mt-2 list-decimal space-y-1.5 pl-5 text-stone-200">{dayPlan.priorities.map((x, i) => <li key={i}>{x}</li>)}</ol></>)}
+                                        {dayPlan.schedule.length > 0 && (<><h3 className="mt-5 text-amber-100">🕐 Today’s timeline</h3><ul className="mt-2 space-y-1.5 text-stone-200">{dayPlan.schedule.map((x, i) => <li key={i}><strong className="text-teal-200">{x.time || '—'}</strong> {x.item}</li>)}</ul></>)}
+                                        {dayPlan.repliesOwed.length > 0 && (<><h3 className="mt-5 text-amber-100">✉️ Replies you owe</h3><ul className="mt-2 space-y-1.5 text-stone-200">{dayPlan.repliesOwed.map((x, i) => <li key={i}>{x.who && <strong className="text-stone-50">{x.who}: </strong>}{x.about}</li>)}</ul></>)}
+                                        {dayPlan.deadlines.length > 0 && (<><h3 className="mt-5 text-amber-100">⏰ Deadlines</h3><ul className="mt-2 space-y-1.5 text-stone-200">{dayPlan.deadlines.map((x, i) => <li key={i}>{x.when && <strong className="text-red-300">{x.when} — </strong>}{x.what}</li>)}</ul></>)}
+                                        {dayPlan.actions.length > 0 && (<><h3 className="mt-5 text-amber-100">✅ Action items</h3><ul className="mt-2 space-y-1.5 text-stone-200">{dayPlan.actions.map((x, i) => <li key={i}>☐ {x}</li>)}</ul></>)}
+                                        {daySaved && <p className="mt-5 rounded-xl border border-teal-300/30 bg-teal-300/[0.07] px-3 py-2.5 text-sm text-teal-100">Saved as a task plan + Codex note on “{project?.title}”. Ask Thoth in chat to turn any item into a draft, a plan, or a next step — he handles tasks to completion.</p>}
+                                    </section>
+                                )}
+                            </div>
+                        </div>
+                    )}
                     {view === 'signup' && (
                         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
                             <div className="mx-auto flex w-full max-w-xl flex-col items-center">
                                 <ThothMark size={96} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
                                 <h1 className="mt-4 text-center !text-4xl text-amber-50">Join Thoth</h1>
-                                <p className="mt-3 text-center text-stone-300">Register with your email and phone number. <strong className="text-amber-100">Seeker is free and immediate.</strong> Scribe and Polymath are pre-subscription: reserve your place now — checkout is coming soon, no card is taken and nothing is charged today.</p>
+                                <p className="mt-3 text-center text-stone-300">Register with your email and phone number. <strong className="text-amber-100">Seeker is free and immediate.</strong> Members will soon connect their own email (with permission) so Thoth can organize their day automatically — today, paste your emails into 📅 Organize my day and he does it now. Scribe and Polymath are pre-subscription: reserve your place now — checkout is coming soon, no card is taken and nothing is charged today.</p>
                                 {signupDone ? (
                                     <section className="card mt-8 w-full border-teal-300/50 text-center" aria-live="polite">
                                         <p className="font-display text-2xl text-amber-50">𓂀 You&apos;re on the list, {signupDone.name.split(' ')[0]}.</p>
@@ -949,7 +1219,7 @@ export default function Page() {
                             <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
                                 <ThothMark size={104} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
                                 <h1 className="mt-4 text-center !text-4xl text-amber-50 sm:!text-5xl">Choose your path</h1>
-                                <p className="mt-3 max-w-2xl text-center text-stone-300">Start free as a Seeker. When Thoth becomes part of your daily work, step up to Scribe or Polymath. Sign up with your email and phone number: Seeker registration is immediate and free. Scribe and Polymath are pre-subscription — reserve your place now, checkout is coming soon, and no card is taken today.</p>
+                                <p className="mt-3 max-w-2xl text-center text-stone-300">Start free as a Seeker — for your writing, your business, and your personal goals. Soon you will connect your own email with permission and Thoth will organize your day for you; today, paste it in and he does it now. When Thoth becomes part of your daily work, step up to Scribe or Polymath. Sign up with your email and phone number: Seeker registration is immediate and free. Scribe and Polymath are pre-subscription — reserve your place now, checkout is coming soon, and no card is taken today.</p>
                                 <div className="mt-6 flex rounded-full border border-white/15 bg-white/[0.04] p-1" role="group" aria-label="Billing period">
                                     {[['monthly', 'Monthly'], ['annual', 'Annual · save ~25%']].map(([key, label]) => (
                                         <button key={key} type="button" aria-pressed={billing === key} onClick={() => setBilling(key)}
@@ -1067,6 +1337,10 @@ export default function Page() {
                 <div className="mt-6 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
                     {[
                         ['/videos/thoth-agent.mp4', '/images/poster-thoth-agent.jpg', '🤖 The Working Agent', 'Give Thoth a task and watch him get it done — projects, outlines, chapters, Codex, plans, and exports.'],
+                        ['/videos/thoth-creating-forging.mp4', '/images/poster-thoth-creating-forging.jpg', '✨ Creation Light — Forging', 'The light that plays while Thoth works on your task — the armored keeper rising between the pyramids.'],
+                        ['/videos/thoth-creating-thinking.mp4', '/images/poster-thoth-creating-thinking.jpg', '✨ Creation Light — Thinking', 'Sacred geometry turning in gold while Thoth turns your complex question in the light.'],
+                        ['/videos/thoth-creating-building.mp4', '/images/poster-thoth-creating-building.jpg', '✨ Creation Light — Building', 'Hands on the keys — code, graphic design, and promotion being forged.'],
+                        ['/videos/thoth-creating-consulting.mp4', '/images/poster-thoth-creating-consulting.jpg', '✨ Creation Light — Consulting', 'Rising from meditation to consult the Codex and search for what is true.'],
                         ['/videos/thoth-scribe.mp4', '/images/poster-thoth-scribe.jpg', '✍️ The Scribe', 'Words become worlds — manuscripts, outlines, and chapters.'],
                         ['/videos/thoth-writer.mp4', '/images/thoth-pyramids.svg', 'The Writer', 'Bring me your story — manuscripts and the living Codex.'],
                         ['/videos/thoth-geometer.mp4', '/images/poster-thoth-geometer.jpg', '📐 The Geometer', 'Sacred geometry drawn in light — the pattern beneath all things.'],
@@ -1123,6 +1397,7 @@ export default function Page() {
                     <div>
                         <h2 className="text-amber-50">Studio</h2>
                         <p className="mt-1 text-sm text-stone-400">Projects autosave in this browser (localStorage). Export to Markdown to keep a copy anywhere.</p>
+                        {creationLightOn && liveCreationCtx && ['outline', 'chapter', 'alchemist'].includes(busy) && <div className="mt-4 [&>.creation-light]:ml-0"><CreationLight context={liveCreationCtx} /></div>}
                     </div>
                     {project && (
                         <p className="text-sm text-stone-300">

@@ -1,4 +1,5 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
+import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -18,7 +19,7 @@ const CHAMBERS = {
     herald: { name: 'The Herald', role: 'graphic design and promotion: covers, pitches, presenting the work to the world', demo: 'In the Herald chamber we present the work to the world: covers, pitches, and promotion. Tell me what you are releasing and who it is for, and I will help you say it in one unforgettable sentence.' }
 };
 
-const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak', 'agent']);
+const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak', 'agent', 'organize_day']);
 const MAX = 4000;
 
 // Cost guard: when a live OPENAI_API_KEY is set, this public endpoint spends
@@ -83,7 +84,7 @@ function buildPrompt(input) {
             : input.webUnavailable
                 ? '\n\nWeb search was requested/needed but is unavailable right now. Say so plainly and do not present current facts as known; answer only what is timeless or clearly labelled as uncertain.'
                 : '';
-        return `Speak directly with the seeker as Thoth, in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, and deep study (sacred geometry, mathematics, invention). Keep replies conversational and under 180 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${webText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
+        return `Speak directly with the seeker as Thoth, in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, deep study (sacred geometry, mathematics, invention), everyday business (marketing, pricing and money basics, operations, customer messages, planning the week), and personal life (routines, decisions, communicating in relationships, general health habits — general information only, never medical diagnosis; suggest a professional for medical, legal, or serious financial matters). Give practical, step-by-step answers the seeker can act on today, and when advice could become work, offer to turn it into a task or plan you will handle in the app (organize their day, draft the message, build the plan). You do not have live access to the seeker's email or calendar: if they want their day organized, invite them to paste emails/notes into Organize my day (connecting their own email with permission is coming soon). Keep replies conversational and under 220 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${webText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -373,11 +374,11 @@ async function runWorkersAi(ai, input, promptOverride = null) {
             {
                 role: 'system',
                 content:
-                    'You are Thoth, an AI codex builder and manuscript engine named for Thoth (wisdom) and Seshat (memory and writing). Be concrete, keep names and facts consistent, and write in the requested style.'
+                    'You are Thoth, a polymath AI agent named for Thoth (wisdom) and Seshat (memory and writing): writing, coding, design, deep study, everyday business, and personal life. Be concrete and practical, keep names and facts consistent, and write in the requested style.'
             },
             { role: 'user', content: promptOverride || buildPrompt(input) }
         ],
-        max_tokens: input.mode === 'speak' || input.mode === 'agent' ? 900 : 1800,
+        max_tokens: input.mode === 'speak' || input.mode === 'agent' || input.mode === 'organize_day' ? 1200 : 1800,
         temperature: 0.8
     });
     return workersAiText(result);
@@ -410,7 +411,8 @@ Allowed action types and args (use ONLY these; never invent others; never delete
 - build_alchemist_plan {idea,style,context}
 - draft_promo {topic,platform,text} (draft-and-save only; include the drafted text)
 - export_manuscript {}
-- open_tool {tool:"manuscript|codex|alchemist|meet|pricing|signup"}
+- open_tool {tool:"manuscript|codex|alchemist|meet|pricing|signup|organize"}
+- organize_day {text:"only if the seeker pasted email/calendar text in their message; otherwise empty — opens the day organizer"}
 - switch_chamber {chamber:"speak|scribe|codex|alchemist|geometer|inventor|herald"}
 
 Plan multi-step work in order (e.g. create_project then add_codex then generate_outline). At most 8 actions. If the request cannot be done with these actions, return {"reply":"honest explanation of what you cannot do yet and what you can do instead","actions":[]}.
@@ -477,6 +479,62 @@ async function handleAgent(request, input) {
     return fallback('demo-agent', 'The live plan was not usable; used the built-in agent instead.');
 }
 
+
+// --- Day organizer --------------------------------------------------------
+// Stage 1: the seeker pastes/imports their own emails or calendar notes.
+// Privacy: dayText is processed in-memory for this request only — it is
+// never stored, logged, or written anywhere server-side. No passwords,
+// ever; account connection (Stage 2) will use official OAuth only.
+function buildDayPrompt(input, invalidText = '') {
+    const repair = invalidText
+        ? `\n\nYour previous answer was not valid JSON in the required shape:\n${invalidText.slice(0, 800)}\nReturn ONLY corrected JSON this time.`
+        : '';
+    return `You are Thoth, keeper of the Codex, organizing the seeker's day from emails/calendar notes they pasted. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
+{"summary":"two warm, plain sentences: the shape of the day and where to start","priorities":["top 3-5 things, most important first"],"schedule":[{"time":"9:00 AM","item":"what happens"}],"repliesOwed":[{"who":"person","about":"what they need"}],"deadlines":[{"when":"Friday","what":"what is due"}],"actions":["concrete next actions"]}
+
+Rules: use ONLY facts in the pasted text; never invent meetings, people, times, or deadlines. Empty arrays are fine. Sort schedule by time. Merge duplicates. Flag anything urgent in priorities.
+
+Pasted emails / calendar notes:
+"""
+${input.dayText}
+"""${repair}`;
+}
+
+async function handleOrganizeDay(request, input) {
+    if (!input.dayText || input.dayText.length < 20) {
+        return Response.json({ error: 'Paste a little more of your emails or calendar notes so Thoth can organize your day.' }, { status: 400 });
+    }
+    const fallback = (source, warning) => {
+        const dayPlan = demoDayPlan(input.dayText);
+        return Response.json({ text: formatDayPlan(dayPlan), dayPlan, source, ...(warning ? { warning } : {}) });
+    };
+    const apiKey = process.env.OPENAI_API_KEY;
+    const ai = await workersAiBinding();
+    if (!ai && !apiKey) return fallback('demo-day');
+    if (liveRateLimitExceeded(request)) {
+        return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
+    }
+    let invalidText = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const prompt = buildDayPrompt(input, invalidText);
+            let text = '';
+            let source = '';
+            if (ai) {
+                try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; } catch { /* fall through */ }
+            }
+            if (!text && apiKey) { text = await callOpenAi(apiKey, prompt, 1200); source = 'openai'; }
+            if (!text) return fallback('demo-day', 'Thoth\'s live brain is resting; used the built-in organizer instead.');
+            const dayPlan = parseDayPlan(text);
+            if (dayPlan) return Response.json({ text: formatDayPlan(dayPlan), dayPlan, source });
+            invalidText = text;
+        } catch {
+            return fallback('demo-day', 'Thoth\'s live brain is resting; used the built-in organizer instead.');
+        }
+    }
+    return fallback('demo-day', 'The live plan was not usable; used the built-in organizer instead.');
+}
+
 export async function POST(request) {
     let body;
     try {
@@ -487,7 +545,7 @@ export async function POST(request) {
 
     const mode = clean(body?.mode);
     if (!MODES.has(mode)) {
-        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', 'speak', or 'agent'." }, { status: 400 });
+        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', 'speak', 'agent', or 'organize_day'." }, { status: 400 });
     }
 
     const input = {
@@ -502,6 +560,7 @@ export async function POST(request) {
         idea: clean(body?.idea),
         context: clean(body?.context),
         message: clean(body?.message),
+        dayText: typeof body?.dayText === 'string' ? body.dayText.trim().slice(0, 12000) : '',
         chamber: CHAMBERS[clean(body?.chamber)] ? clean(body?.chamber) : 'speak',
         history: Array.isArray(body?.history)
             ? body.history.slice(-8).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 1000) })).filter((m) => m.text)
@@ -517,6 +576,7 @@ export async function POST(request) {
     };
 
     if (mode === 'agent') return handleAgent(request, input);
+    if (mode === 'organize_day') return handleOrganizeDay(request, input);
 
     // Web search for speak mode when the question needs current facts or
     // the seeker toggled "Search the web" on.
