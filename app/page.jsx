@@ -663,12 +663,37 @@ export default function Page() {
             if (!res.ok) throw new Error('server voice unavailable');
             const blob = await res.blob();
             if (!blob.size) throw new Error('empty audio');
-            if (audioRef.current) { audioRef.current.pause(); URL.revokeObjectURL(audioRef.current.src); }
-            const audio = new Audio(URL.createObjectURL(blob));
-            audioRef.current = audio;
             setSpeaking(true);
-            await audio.play();
-            await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; });
+            // Cinematic Thoth voice chain, matched to Jay's video reference
+            // (~96 Hz deep, temple reverb): pitch down, warm bass, soft top,
+            // generated-impulse reverb. Falls back to plain playback.
+            try {
+                const AC = window.AudioContext || window.webkitAudioContext;
+                const ctx = new AC();
+                const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+                const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.90;
+                const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 6;
+                const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7000; top.gain.value = -2;
+                const comp = ctx.createDynamicsCompressor();
+                const dry = ctx.createGain(); dry.gain.value = 0.85;
+                const wet = ctx.createGain(); wet.gain.value = 0.22;
+                const verb = ctx.createConvolver();
+                const irLen = Math.floor(ctx.sampleRate * 1.8);
+                const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
+                for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < irLen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 2.6); }
+                verb.buffer = ir;
+                src.connect(bass); bass.connect(top); top.connect(comp);
+                comp.connect(dry); dry.connect(ctx.destination);
+                comp.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
+                audioRef.current = { pause: () => { try { src.stop(); } catch { /* done */ } ctx.close().catch(() => {}); } };
+                await new Promise((resolve) => { src.onended = resolve; src.start(); });
+                await ctx.close().catch(() => {});
+            } catch {
+                const audio = new Audio(URL.createObjectURL(blob));
+                audioRef.current = audio;
+                await audio.play();
+                await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; });
+            }
         } catch {
             setSpeaking(true);
             await browserSpeak(cleanText);
