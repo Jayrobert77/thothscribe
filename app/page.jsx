@@ -577,7 +577,7 @@ export default function Page() {
                 premise: proj?.premise || '',
                 style: proj?.style || '',
                 arc: proj?.arc || '',
-                codex: (proj?.codex || []).slice(0, 16).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 300) })),
+                codex: (proj?.codex || []).slice(0, 60).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 500) })),
                 seeker: registered ? { name: registered.name, plan: registered.plan } : undefined,
                 projectSummary: proj ? `outline ${proj.outline ? 'written' : 'not yet'}; chapters ${proj.chapters?.filter((c) => c.content).length || 0}/${proj.chapters?.length || 0} drafted${proj.chapters?.length ? ` (${proj.chapters.slice(0, 6).map((c) => c.title).join('; ')})` : ''}; Codex ${proj.codex?.length || 0} entries; plans ${(proj.plans || []).length}` : '',
                 ...extra
@@ -1062,7 +1062,7 @@ export default function Page() {
                 body: JSON.stringify({
                     mode: 'speak', stream: true, message, history, chamber, search: searchOn,
                     title: proj.title, type: proj.type, premise: proj.premise, style: proj.style, arc: proj.arc,
-                    codex: (proj.codex || []).slice(0, 16).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 300) })),
+                    codex: (proj.codex || []).slice(0, 60).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 500) })),
                     seeker: registered ? { name: registered.name, plan: registered.plan } : undefined,
                     projectSummary: `outline ${proj.outline ? 'written' : 'not yet'}; chapters ${proj.chapters?.filter((c) => c.content).length || 0}/${proj.chapters?.length || 0} drafted; Codex ${proj.codex?.length || 0} entries`
                 })
@@ -1118,6 +1118,22 @@ export default function Page() {
         });
         setChat((prev) => [...prev, { role: 'seeker', text: message }]);
         setChatInput('');
+        const jsRun = message.match(/^run js:\s*([\s\S]+)$/i);
+        if (jsRun) {
+            const logs = [];
+            try {
+                const fn = new Function('console', `"use strict"; return (async () => { ${jsRun[1]} })()`);
+                const result = await Promise.race([fn({ log: (...a) => logs.push(a.map(String).join(' ')) }), new Promise((_, rej) => setTimeout(() => rej(new Error('timed out after 3s')), 3000))]);
+                const out = [...logs, ...(result !== undefined ? [`=> ${typeof result === 'object' ? JSON.stringify(result) : String(result)}`] : [])].join('\n') || '(ran with no output)';
+                const reply = `⚡ Ran in your browser:\n\`\`\`\n${out}\n\`\`\``;
+                setChat((prev) => [...prev, { role: 'thoth', text: reply }]);
+                return reply;
+            } catch (err) {
+                const reply = `⚡ JavaScript error: ${err.message}`;
+                setChat((prev) => [...prev, { role: 'thoth', text: reply }]);
+                return reply;
+            }
+        }
         if (agentOn || detectAgentIntent(message)) {
             await runAgent(message, history);
             return '';

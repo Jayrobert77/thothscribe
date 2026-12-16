@@ -1,6 +1,7 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
-import { pickRoute, sseDeltaText, chunkText } from '../../../lib/brain.js';
+import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL } from '../../../lib/brain.js';
+import { runTool } from '../../../lib/tools.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -52,14 +53,19 @@ function clean(value, fallback = '') {
     return value.trim().slice(0, MAX);
 }
 
-function codexLines(codex) {
+function codexLines(codex, message = '') {
     if (!Array.isArray(codex)) return [];
-    return codex
-        .slice(0, 16)
+    const terms = [...new Set((message || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((t) => t.length > 2))];
+    const ranked = [...codex].sort((a, b) => {
+        const score = (e) => { const hay = `${e?.name || ''} ${e?.details || ''}`.toLowerCase(); return terms.filter((t) => hay.includes(t)).length * 10 + (terms.some((t) => (e?.name || '').toLowerCase().includes(t)) ? 50 : 0); };
+        return score(b) - score(a);
+    });
+    return ranked
+        .slice(0, 24)
         .map((e) => ({
             name: clean(e?.name).slice(0, 120),
             category: clean(e?.category, 'Note').slice(0, 60),
-            details: clean(e?.details).slice(0, 300)
+            details: clean(e?.details).slice(0, 500)
         }))
         .filter((e) => e.name);
 }
@@ -334,16 +340,20 @@ async function webSearch(rawQuery) {
     // so a backend only wins if its results are actually relevant to
     // the query; otherwise fall through to the next backend.
     const query = cleanSearchQuery(rawQuery);
-    let fallback = null;
-    for (const [backend, fn] of [['hacker-news', searchHackerNews], ['bing-html', searchBing], ['duckduckgo-lite', searchDuckDuckGo], ['wikipedia', searchWikipedia]]) {
-        try {
-            const results = await fn(query);
-            const relevant = relevantResults(query, results);
-            if (relevant.length >= 2) return { results: relevant, backend };
-            if (relevant.length === 1 && !fallback) fallback = { results: relevant, backend };
-        } catch { /* try next backend */ }
-    }
-    return fallback || { results: [], backend: null };
+    const backends = [['hacker-news', searchHackerNews], ['bing-html', searchBing], ['duckduckgo-lite', searchDuckDuckGo], ['wikipedia', searchWikipedia]];
+    const settled = await Promise.allSettled(backends.map(([, fn]) => fn(query)));
+    const seen = new Set(); const merged = []; const used = [];
+    settled.forEach((r, i) => {
+        if (r.status !== 'fulfilled') return;
+        const relevant = relevantResults(query, r.value);
+        if (relevant.length) used.push(backends[i][0]);
+        for (const item of relevant) {
+            const key = item.url.replace(/\/$/, '');
+            if (!seen.has(key)) { seen.add(key); merged.push(item); }
+        }
+    });
+    if (merged.length) return { results: merged.slice(0, 6), backend: used.join('+') };
+    return { results: [], backend: null };
 }
 
 function sourcesBlock(results) {
@@ -362,6 +372,69 @@ async function workersAiBinding() {
     } catch {
         return null; // local dev / non-Cloudflare host: no binding
     }
+}
+
+async function cfEnv() {
+    try {
+        const { getCloudflareContext } = await import('@opennextjs/cloudflare');
+        return { ...process.env, ...(getCloudflareContext()?.env || {}) };
+    } catch { return process.env; }
+}
+
+// Gemini Flash route (Jay's key as Cloudflare secret GEMINI_API_KEY).
+// Primary deep brain when configured; free Workers AI is always the
+// fallback. Cost guard: existing per-IP hourly live limit applies,
+// plus max output tokens per route. Key never leaves the server.
+async function callGemini(env, prompt, maxTokens = 1000) {
+    const key = env.GEMINI_API_KEY;
+    if (!key) return '';
+    const model = env.GEMINI_MODEL || GEMINI_MODEL;
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: maxTokens }
+        })
+    });
+    if (!res.ok) throw new Error(`Gemini ${res.status}`);
+    const data = await res.json();
+    return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+}
+
+async function streamGemini(env, prompt, maxTokens, send) {
+    const key = env.GEMINI_API_KEY;
+    if (!key) return '';
+    const model = env.GEMINI_MODEL || GEMINI_MODEL;
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { maxOutputTokens: maxTokens }
+        })
+    });
+    if (!res.ok || !res.body) throw new Error(`Gemini stream ${res.status}`);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = ''; let full = '';
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n\n'); buffer = frames.pop() || '';
+        for (const frame of frames) for (const line of frame.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            try {
+                const data = JSON.parse(line.slice(5).trim());
+                const delta = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+                if (delta) { full += delta; send({ type: 'delta', text: delta }); }
+            } catch { /* partial frame */ }
+        }
+    }
+    return full.trim();
 }
 
 function workersAiText(result) {
@@ -435,9 +508,21 @@ async function streamSpeak(input, searchMeta, withSources) {
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
     const route = pickRoute(input, process.env);
+    const env = await cfEnv();
     return sseStream(async (send) => {
         send({ type: 'meta', ...(searchMeta || {}), model: ai ? route.model : null, tier: route.tier });
         let full = '';
+        if (env.GEMINI_API_KEY && route.tier !== 'fast') {
+            try {
+                full = await streamGemini(env, buildPrompt(input), route.maxTokens, send);
+                if (full) {
+                    const text = withSources(full);
+                    if (text !== full) send({ type: 'delta', text: text.slice(full.length) });
+                    send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, ...(searchMeta || {}) });
+                    return;
+                }
+            } catch { full = ''; }
+        }
         if (ai) {
             try {
                 const params = { ...aiParams(input, null, route), stream: true };
@@ -576,7 +661,11 @@ async function handleAgent(request, input) {
             const prompt = buildAgentPrompt(input, invalidText);
             let text = '';
             let source = '';
-            if (ai) {
+            const env = await cfEnv();
+            if (env.GEMINI_API_KEY) {
+                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; } catch { /* fall through to free brain */ }
+            }
+            if (!text && ai) {
                 try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; } catch { /* fall through */ }
             }
             if (!text && apiKey) { text = await callOpenAi(apiKey, prompt); source = 'openai'; }
@@ -639,7 +728,11 @@ async function handleOrganizeDay(request, input) {
             const prompt = buildDayPrompt(input, invalidText);
             let text = '';
             let source = '';
-            if (ai) {
+            const env = await cfEnv();
+            if (env.GEMINI_API_KEY) {
+                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; } catch { /* fall through */ }
+            }
+            if (!text && ai) {
                 try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; } catch { /* fall through */ }
             }
             if (!text && apiKey) { text = await callOpenAi(apiKey, prompt, 1200); source = 'openai'; }
@@ -689,7 +782,7 @@ export async function POST(request) {
             plan: ['seeker', 'scribe', 'polymath'].includes(clean(body?.seeker?.plan)) ? clean(body?.seeker?.plan) : ''
         },
         projectSummary: clean(body?.projectSummary).slice(0, 400),
-        codex: codexLines(body?.codex),
+        codex: codexLines(body?.codex, clean(body?.message)),
         agentContext: {
             chapters: Array.isArray(body?.agentContext?.chapters) ? body.agentContext.chapters.slice(0, 20).map((c) => clean(c).slice(0, 160)).filter(Boolean) : [],
             codexNames: Array.isArray(body?.agentContext?.codexNames) ? body.agentContext.codexNames.slice(0, 40).map((c) => clean(c).slice(0, 120)).filter(Boolean) : [],
@@ -701,6 +794,21 @@ export async function POST(request) {
 
     if (mode === 'agent') return handleAgent(request, input);
     if (mode === 'organize_day') return handleOrganizeDay(request, input);
+
+    // Deterministic tools: exact math/conversion/date answers, no Neurons.
+    if (mode === 'speak') {
+        const tool = runTool(input.message);
+        if (tool) {
+            if (body?.stream === true) {
+                return sseStream(async (send) => {
+                    send({ type: 'meta', tool: tool.tool });
+                    send({ type: 'delta', text: tool.text });
+                    send({ type: 'done', text: tool.text, source: 'tool', tool: tool.tool });
+                });
+            }
+            return Response.json({ text: tool.text, source: 'tool', tool: tool.tool });
+        }
+    }
 
     // Web search for speak mode when the question needs current facts or
     // the seeker toggled "Search the web" on.
@@ -742,6 +850,13 @@ export async function POST(request) {
         );
     }
 
+    const env = await cfEnv();
+    if (env.GEMINI_API_KEY && pickRoute(input, env).tier !== 'fast') {
+        try {
+            const text = await callGemini(env, buildPrompt(input), pickRoute(input, env).maxTokens);
+            if (text) return respond({ text: withSources(text), source: 'gemini' });
+        } catch { /* fall through to free brain */ }
+    }
     if (ai) {
         try {
             const text = await runWorkersAi(ai, input);
