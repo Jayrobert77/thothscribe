@@ -14,9 +14,8 @@ export const metadata = {
         statusBarStyle: 'black-translucent'
     },
     icons: {
-        icon: '/icon.svg',
-        // Generated PNG from app/apple-icon.jsx; iOS ignores SVG touch icons.
-        apple: '/apple-icon'
+        icon: '/icons/favicon-64.png',
+        apple: '/icons/apple-touch-icon.png'
     }
 };
 
@@ -28,8 +27,8 @@ export default function RootLayout({ children }) {
     return (
         <html lang="en">
             <head>
-                <link rel="icon" href="/icon.svg" sizes="any" type="image/svg+xml" />
-                <link rel="apple-touch-icon" href="/apple-icon" sizes="180x180" />
+                <link rel="icon" href="/icons/favicon-64.png" sizes="64x64" type="image/png" />
+                <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180" />
             </head>
             <body className="antialiased text-stone-100 bg-[#0b1026]">
                 <main>{children}</main>

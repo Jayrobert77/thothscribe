@@ -10,31 +10,25 @@ export default function manifest() {
         theme_color: '#0b1026',
         icons: [
             {
-                src: '/logo-stamp.svg',
-                sizes: 'any',
-                type: 'image/svg+xml',
-                purpose: 'any'
-            },
-            {
-                src: '/pwa-icon/192',
+                src: '/icons/icon-192.png',
                 sizes: '192x192',
                 type: 'image/png',
                 purpose: 'any'
             },
             {
-                src: '/pwa-icon/512',
+                src: '/icons/icon-512.png',
                 sizes: '512x512',
                 type: 'image/png',
                 purpose: 'any'
             },
             {
-                src: '/icon.svg',
-                sizes: 'any',
-                type: 'image/svg+xml',
+                src: '/icons/thoth-gold-1024.png',
+                sizes: '1024x1024',
+                type: 'image/png',
                 purpose: 'any'
             },
             {
-                src: '/images/thoth-meditating.svg',
+                src: '/logo-stamp.svg',
                 sizes: 'any',
                 type: 'image/svg+xml',
                 purpose: 'any'

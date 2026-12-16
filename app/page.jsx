@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogoStamp } from '../components/logo-stamp';
+import { ThothMark } from '../components/thoth-mark';
 
 const STORAGE_KEY = 'thoth-projects-v1';
 const CONVERSATIONS_KEY = 'thoth-conversations-v1';
@@ -463,7 +464,7 @@ export default function Page() {
             {sidebarOpen && <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
             <aside className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-white/10 bg-[#0d1230] p-4 transition-transform lg:static lg:z-auto lg:w-[300px] lg:shrink-0 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} aria-label="Thoth chambers and projects">
                 <div className="flex items-center gap-3 px-1 py-2">
-                    <LogoStamp size={52} className="shrink-0 shadow-[0_0_18px_rgba(231,196,118,0.35)]" />
+                    <ThothMark size={52} className="shrink-0 shadow-[0_0_18px_rgba(231,196,118,0.35)]" />
                     <div>
                         <p className="font-display text-2xl leading-none text-amber-100">Thoth</p>
                         <p className="text-[11px] uppercase tracking-[0.2em] text-teal-200/80">Wisdom · Memory · Creation</p>
@@ -542,7 +543,7 @@ export default function Page() {
                                 <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
                                     {chat.length === 0 && (
                                         <div className="flex flex-col items-center pt-4 text-center sm:pt-10">
-                                            <LogoStamp size={148} className="shadow-[0_0_44px_rgba(231,196,118,0.35)]" />
+                                            <ThothMark size={148} className="shadow-[0_0_44px_rgba(231,196,118,0.35)]" />
                                             <h1 className="mt-5 !text-4xl text-amber-50 sm:!text-5xl">I am Thoth.</h1>
                                             <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your code, your design, sacred geometry, or the deep questions underneath them all. Pick a chamber in the menu, or just ask.</p>
                                             <p className="mt-4 rounded-full border border-amber-300/40 bg-amber-300/10 px-4 py-2 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
@@ -555,7 +556,7 @@ export default function Page() {
                                     )}
                                     {chat.map((m, i) => (
                                         <div key={i} className={`flex gap-3 ${m.role === 'thoth' ? '' : 'flex-row-reverse'}`}>
-                                            {m.role === 'thoth' && <LogoStamp size={36} className="mt-1 shrink-0" />}
+                                            {m.role === 'thoth' && <ThothMark size={36} className="mt-1 shrink-0" />}
                                             <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-[15px] leading-relaxed ${m.role === 'thoth' ? 'border border-amber-300/25 bg-white/[0.04] text-amber-50' : 'bg-teal-300/15 text-teal-50'}`}>
                                                 <span className="mb-1 block text-[11px] uppercase tracking-wider opacity-70">{m.role === 'thoth' ? '𓂀 Thoth' : 'You'}</span>
                                                 {m.text}
@@ -587,7 +588,7 @@ export default function Page() {
                     {view === 'pricing' && (
                         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
                             <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
-                                <LogoStamp size={104} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
+                                <ThothMark size={104} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
                                 <h1 className="mt-4 text-center !text-4xl text-amber-50 sm:!text-5xl">Choose your path</h1>
                                 <p className="mt-3 max-w-2xl text-center text-stone-300">Start free as a Seeker. When Thoth becomes part of your daily work, step up to Scribe or Polymath. Paid checkout is coming soon — join the waitlist and we will tell you the moment it opens. No card is taken today.</p>
                                 <div className="mt-6 flex rounded-full border border-white/15 bg-white/[0.04] p-1" role="group" aria-label="Billing period">
@@ -637,6 +638,7 @@ export default function Page() {
                                         )}
                                     </section>
                                 )}
+                                <div className="mt-10 flex flex-col items-center gap-2"><LogoStamp size={72} /><p className="text-[11px] uppercase tracking-[0.25em] text-stone-500">Keeper of the Codex</p></div>
                                 <p className="mt-8 max-w-2xl text-center text-xs text-stone-500">Honest note: Thoth is in demo mode until the live AI key is set on the server, and projects save in this browser until accounts and cloud saving arrive with Scribe. Prices shown are the planned launch prices.</p>
                             </div>
                         </div>

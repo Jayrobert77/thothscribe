@@ -1,8 +1,9 @@
 // Thoth generation endpoint.
-// If OPENAI_API_KEY is set in the server environment, generation uses OpenAI
-// (server-side only; the key is never sent to the browser). Without a key it
-// returns a built-in demo generation built from the user's own project, so
-// the studio works out of the box.
+// Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
+// API key needed, runs on the account's daily free Neuron allocation and
+// hard-stops when it is used up on the Workers Free plan; (2) OpenAI if
+// OPENAI_API_KEY is set server-side. Without either it returns a built-in
+// demo generation, so the studio works out of the box.
 
 
 const CHAMBERS = {
@@ -190,6 +191,48 @@ function demoGeneration(input) {
     ].join('\n');
 }
 
+
+const WORKERS_AI_MODEL = process.env.THOTH_WORKERS_AI_MODEL || '@cf/openai/gpt-oss-120b';
+
+async function workersAiBinding() {
+    try {
+        const { getCloudflareContext } = await import('@opennextjs/cloudflare');
+        return getCloudflareContext()?.env?.AI || null;
+    } catch {
+        return null; // local dev / non-Cloudflare host: no binding
+    }
+}
+
+function workersAiText(result) {
+    if (!result) return '';
+    if (typeof result.response === 'string') return result.response.trim();
+    const choice = result.choices?.[0]?.message?.content;
+    if (typeof choice === 'string') return choice.trim();
+    if (typeof result.output_text === 'string') return result.output_text.trim();
+    const parts = (result.output || [])
+        .filter((o) => o?.type === 'message' || o?.content)
+        .flatMap((o) => (Array.isArray(o.content) ? o.content : []))
+        .map((c) => c?.text || '')
+        .filter(Boolean);
+    return parts.join('\n').trim();
+}
+
+async function runWorkersAi(ai, input) {
+    const result = await ai.run(WORKERS_AI_MODEL, {
+        messages: [
+            {
+                role: 'system',
+                content:
+                    'You are Thoth, an AI codex builder and manuscript engine named for Thoth (wisdom) and Seshat (memory and writing). Be concrete, keep names and facts consistent, and write in the requested style.'
+            },
+            { role: 'user', content: buildPrompt(input) }
+        ],
+        max_tokens: input.mode === 'speak' ? 900 : 1800,
+        temperature: 0.8
+    });
+    return workersAiText(result);
+}
+
 export async function POST(request) {
     let body;
     try {
@@ -223,7 +266,8 @@ export async function POST(request) {
     };
 
     const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) {
+    const ai = await workersAiBinding();
+    if (!ai && !apiKey) {
         return Response.json({ text: demoGeneration(input), source: 'demo' });
     }
 
@@ -232,6 +276,29 @@ export async function POST(request) {
             { error: 'Live generation limit reached for this hour. Please try again later.' },
             { status: 429 }
         );
+    }
+
+    if (ai) {
+        try {
+            const text = await runWorkersAi(ai, input);
+            if (text) return Response.json({ text, source: 'workers-ai' });
+            if (!apiKey) {
+                return Response.json({
+                    text: demoGeneration(input),
+                    source: 'demo',
+                    warning: 'Thoth\'s live brain returned no text; showing demo generation instead.'
+                });
+            }
+        } catch {
+            if (!apiKey) {
+                return Response.json({
+                    text: demoGeneration(input),
+                    source: 'demo',
+                    warning: 'Thoth\'s live brain is resting (daily free allowance may be used up); showing demo generation instead.'
+                });
+            }
+            // fall through to OpenAI below
+        }
     }
 
     try {

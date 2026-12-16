@@ -16,11 +16,15 @@
             "service": "thothscribe"
         }
     ],
+    "ai": {
+        "binding": "AI"
+    },
     "observability": {
         "enabled": true
     }
-    // No environment variables are required for first launch: demo mode
-    // works without a key. For live AI later, add OPENAI_API_KEY as a
+    // Live brain: the AI binding above gives Thoth Cloudflare Workers AI
+    // with no API key (daily free Neuron allocation, hard stop after).
+    // Optionally also add OPENAI_API_KEY as a
     // secret (Workers dashboard or `wrangler secret put OPENAI_API_KEY`),
     // never as a plain-text var committed here. Optional plain vars:
     // OPENAI_MODEL, THOTH_RATE_LIMIT_PER_HOUR.
