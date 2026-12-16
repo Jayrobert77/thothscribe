@@ -19,6 +19,17 @@
     "ai": {
         "binding": "AI"
     },
+    // Registration storage. Deploy step: create the KV namespace
+    // (e.g. `wrangler kv namespace create SIGNUPS` or via the Cloudflare
+    // connector execute API), then replace the placeholder id below AND
+    // include {"type":"kv_namespace","name":"SIGNUPS","namespace_id":...}
+    // in the worker upload metadata bindings.
+    "kv_namespaces": [
+        {
+            "binding": "SIGNUPS",
+            "id": "REPLACE_WITH_SIGNUPS_KV_NAMESPACE_ID"
+        }
+    ],
     "observability": {
         "enabled": true
     }

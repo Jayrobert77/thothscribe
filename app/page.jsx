@@ -8,6 +8,7 @@ const STORAGE_KEY = 'thoth-projects-v1';
 const CONVERSATIONS_KEY = 'thoth-conversations-v1';
 const USAGE_KEY = 'thoth-usage-v1';
 const WAITLIST_KEY = 'thoth-waitlist-v1';
+const SIGNUP_KEY = 'thoth-signup-v1';
 const FREE_DAILY_LIMIT = 20;
 
 const PLANS = [
@@ -112,6 +113,12 @@ export default function Page() {
     const [waitlistDone, setWaitlistDone] = useState('');
     const [chatInput, setChatInput] = useState('');
     const [voiceOn, setVoiceOn] = useState(true);
+    const [searchOn, setSearchOn] = useState(false);
+    const [registered, setRegistered] = useState(null);
+    const [signup, setSignup] = useState({ name: '', email: '', phone: '', plan: 'seeker', consent: false });
+    const [signupErrors, setSignupErrors] = useState({});
+    const [signupDone, setSignupDone] = useState(null);
+    const audioRef = useRef(null);
     const [listening, setListening] = useState(false);
     const firstSave = useRef(true);
     const activeChatIdRef = useRef(null);
@@ -136,6 +143,8 @@ export default function Page() {
         try {
             const savedChats = JSON.parse(localStorage.getItem(CONVERSATIONS_KEY) || '[]');
             if (Array.isArray(savedChats)) setConversations(savedChats.filter((c) => c && Array.isArray(c.messages)));
+            const savedSignup = JSON.parse(localStorage.getItem(SIGNUP_KEY) || 'null');
+            if (savedSignup && savedSignup.email) setRegistered(savedSignup);
             const savedUsage = JSON.parse(localStorage.getItem(USAGE_KEY) || 'null');
             const today = new Date().toISOString().slice(0, 10);
             if (savedUsage && savedUsage.date === today) setUsage(savedUsage);
@@ -289,7 +298,7 @@ export default function Page() {
         });
     }
 
-    async function generate(mode, extra = {}) {
+    async function generate(mode, extra = {}, returnMeta = false) {
         if (!project) return null;
         setBusy(mode);
         setError('');
@@ -317,7 +326,7 @@ export default function Page() {
                         ? 'Generated with live AI. Review and edit before you rely on it.'
                         : 'Demo generation (no server API key set) — built from your premise, style, and Codex.')
             );
-            return data.text;
+            return returnMeta ? data : data.text;
         } catch (err) {
             setError(err.message || 'Generation failed. Check your connection and try again.');
             return null;
@@ -350,17 +359,82 @@ export default function Page() {
         if (text) updateProject({ alchemist: { ...a, output: text } });
     }
 
-    function speakAloud(text) {
-        if (!voiceOn || typeof window === 'undefined' || !window.speechSynthesis) return;
-        const cleanText = text.replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 1200);
-        if (!cleanText) return;
+    function browserSpeak(cleanText) {
+        if (!window.speechSynthesis) return;
         window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(cleanText);
+        const utter = new SpeechSynthesisUtterance(cleanText.slice(0, 1200));
         utter.rate = 0.92;
-        utter.pitch = 0.85;
-        const voice = window.speechSynthesis.getVoices().find((v) => v.lang?.startsWith('en'));
-        if (voice) utter.voice = voice;
+        utter.pitch = 0.8;
+        const voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
+        const deep = voices.find((v) => /male|david|daniel|george|arthur|brian/i.test(v.name)) || voices[0];
+        if (deep) utter.voice = deep;
         window.speechSynthesis.speak(utter);
+    }
+
+    async function speakAloud(text, force = false) {
+        if ((!voiceOn && !force) || typeof window === 'undefined') return;
+        const cleanText = text.replace(/\n\nSources:[\s\S]*$/, '').replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim();
+        if (!cleanText) return;
+        try {
+            const res = await fetch('/api/voice', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: cleanText.slice(0, 500) })
+            });
+            if (!res.ok) throw new Error('server voice unavailable');
+            const blob = await res.blob();
+            if (!blob.size) throw new Error('empty audio');
+            if (audioRef.current) { audioRef.current.pause(); URL.revokeObjectURL(audioRef.current.src); }
+            const audio = new Audio(URL.createObjectURL(blob));
+            audioRef.current = audio;
+            await audio.play();
+        } catch {
+            browserSpeak(cleanText);
+        }
+    }
+
+    function hearThothVoice() {
+        setVoiceOn(true);
+        speakAloud('I am Thoth, keeper of the Codex. Speak, and I will answer — in my own voice.', true);
+    }
+
+    function openSignup(planKey = 'seeker') {
+        setSignup((prev) => ({ ...prev, plan: planKey }));
+        setSignupDone(null);
+        setSignupErrors({});
+        setView('signup');
+        setSidebarOpen(false);
+    }
+
+    async function submitSignup(e) {
+        e.preventDefault();
+        const errors = {};
+        if (!signup.name.trim()) errors.name = 'Please tell Thoth your name.';
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(signup.email.trim())) errors.email = 'That email does not look complete.';
+        const digits = signup.phone.replace(/\D/g, '');
+        if (digits.length < 7 || digits.length > 15) errors.phone = 'Add a phone number with area code (7–15 digits).';
+        if (!signup.consent) errors.consent = 'Please tick the box so we may send Thoth updates.';
+        setSignupErrors(errors);
+        if (Object.keys(errors).length) return;
+        setBusy('signup'); setError('');
+        try {
+            const res = await fetch('/api/signup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...signup, email: signup.email.trim(), website: '' })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.stored) {
+                if (data.fields) setSignupErrors(data.fields);
+                throw new Error(data.error || 'Registration could not be saved just now. Please try again.');
+            }
+            const record = { name: signup.name.trim(), email: signup.email.trim().toLowerCase(), plan: signup.plan, at: Date.now() };
+            try { localStorage.setItem(SIGNUP_KEY, JSON.stringify(record)); } catch { /* ignore */ }
+            setRegistered(record);
+            setSignupDone(record);
+        } catch (err) {
+            setError(err.message || 'Registration could not be saved just now.');
+        } finally { setBusy(''); }
     }
 
     function openSpeak() {
@@ -398,9 +472,9 @@ export default function Page() {
         });
         setChat((prev) => [...prev, { role: 'seeker', text: message }]);
         setChatInput('');
-        const text = await generate('speak', { message, history, chamber });
-        const reply = text || 'The chamber is quiet for a moment — check your connection and speak again.';
-        setChat((prev) => [...prev, { role: 'thoth', text: reply }]);
+        const data = await generate('speak', { message, history, chamber, search: searchOn }, true);
+        const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
+        setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
         speakAloud(reply);
     }
 
@@ -472,6 +546,12 @@ export default function Page() {
                     <button type="button" className="btn btn-ghost ml-auto !min-h-[44px] !px-3 lg:hidden" aria-label="Close menu" onClick={() => setSidebarOpen(false)}>✕</button>
                 </div>
                 <button type="button" className="btn btn-gold mt-3 w-full" onClick={newConversation}>＋ New conversation</button>
+                {registered ? (
+                    <p className="mt-3 rounded-2xl border border-teal-300/40 bg-teal-300/10 px-3 py-2.5 text-xs leading-snug text-teal-100">𓂀 Registered: <strong className="capitalize">{registered.plan}</strong>{registered.plan === 'seeker' ? ' — welcome, Seeker' : ' waitlist — checkout coming soon'}</p>
+                ) : (
+                    <button type="button" className="btn mt-3 w-full border border-amber-300/60 bg-amber-300/10 text-amber-100" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up free</button>
+                )}
+                <button type="button" className="btn btn-ghost mt-2 w-full" onClick={hearThothVoice}>🔊 Hear Thoth&apos;s voice</button>
                 <div className="mt-3 flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-amber-300/[0.07] px-3 py-2.5">
                     <span className="rounded-full border border-amber-300/50 bg-amber-300/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-100">Free plan</span>
                     <span className="min-w-0 text-xs leading-snug text-stone-300">Seeker · {Math.min(usage.count, FREE_DAILY_LIMIT)}/{FREE_DAILY_LIMIT} messages today</span>
@@ -532,8 +612,8 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : '✍️ Studio'}</p>
-                    <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn && window.speechSynthesis) window.speechSynthesis.cancel(); }} aria-pressed={voiceOn}>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : '✍️ Studio'}</p>
+                    <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); } }} aria-pressed={voiceOn}>
                         {voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off"}
                     </button>
                 </header>
@@ -547,6 +627,7 @@ export default function Page() {
                                             <h1 className="mt-5 !text-4xl text-amber-50 sm:!text-5xl">I am Thoth.</h1>
                                             <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your code, your design, sacred geometry, or the deep questions underneath them all. Pick a chamber in the menu, or just ask.</p>
                                             <p className="mt-4 rounded-full border border-amber-300/40 bg-amber-300/10 px-4 py-2 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
+                                            {!registered && <button type="button" className="btn btn-gold mt-5" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up with email &amp; phone</button>}
                                             <div className="mt-6 flex flex-wrap justify-center gap-2" aria-label="Starter questions">
                                                 {activeChamber.starters.map((q) => (
                                                     <button key={q} type="button" className="btn btn-ghost !rounded-full text-left" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
@@ -559,7 +640,15 @@ export default function Page() {
                                             {m.role === 'thoth' && <ThothMark size={36} className="mt-1 shrink-0" />}
                                             <div className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-[15px] leading-relaxed ${m.role === 'thoth' ? 'border border-amber-300/25 bg-white/[0.04] text-amber-50' : 'bg-teal-300/15 text-teal-50'}`}>
                                                 <span className="mb-1 block text-[11px] uppercase tracking-wider opacity-70">{m.role === 'thoth' ? '𓂀 Thoth' : 'You'}</span>
-                                                {m.text}
+                                                {m.text.replace(/\n\nSources:[\s\S]*$/, '')}
+                                                {m.sources?.length > 0 && (
+                                                    <span className="mt-3 block border-t border-white/10 pt-2 text-xs">
+                                                        <span className="mb-1 block uppercase tracking-wider opacity-70">Sources</span>
+                                                        {m.sources.map((src, si) => (
+                                                            <a key={si} href={src.url} target="_blank" rel="noreferrer" className="mb-1 block text-teal-200 underline">[{si + 1}] {src.title}</a>
+                                                        ))}
+                                                    </span>
+                                                )}
                                                 {m.role === 'thoth' && (
                                                     <button type="button" onClick={() => copyReply(m.text, i)} className="mt-2 block text-xs font-semibold text-amber-200/80 underline cursor-pointer" aria-label="Copy Thoth's reply">
                                                         {copiedIdx === i ? '✓ Copied' : '⧉ Copy reply'}
@@ -568,10 +657,13 @@ export default function Page() {
                                             </div>
                                         </div>
                                     ))}
-                                    {busy === 'speak' && <p className="pl-12 text-sm text-stone-400">Thoth is listening…</p>}
+                                    {busy === 'speak' && <p className="pl-12 text-sm text-stone-400">{searchOn ? '🔎 Searching the web…' : 'Thoth is thinking…'}</p>}
                                 </div>
                             </div>
                             <div className="border-t border-white/10 bg-[#0b1026]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
+                                <div className="mx-auto mb-2 flex w-full max-w-3xl">
+                                    <button type="button" aria-pressed={searchOn} onClick={() => setSearchOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${searchOn ? 'border-teal-300/70 bg-teal-300/15 text-teal-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🔎 Search the web: {searchOn ? 'On' : 'Off'}</button>
+                                </div>
                                 <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
                                     <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
                                     <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder="Ask Thoth…" value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
@@ -585,12 +677,70 @@ export default function Page() {
                             </div>
                         </>
                     )}
+
+                    {view === 'signup' && (
+                        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+                            <div className="mx-auto flex w-full max-w-xl flex-col items-center">
+                                <ThothMark size={96} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
+                                <h1 className="mt-4 text-center !text-4xl text-amber-50">Join Thoth</h1>
+                                <p className="mt-3 text-center text-stone-300">Register with your email and phone number. <strong className="text-amber-100">Seeker is free and immediate.</strong> Scribe and Polymath are pre-subscription: reserve your place now — checkout is coming soon, no card is taken and nothing is charged today.</p>
+                                {signupDone ? (
+                                    <section className="card mt-8 w-full border-teal-300/50 text-center" aria-live="polite">
+                                        <p className="font-display text-2xl text-amber-50">𓂀 You&apos;re on the list, {signupDone.name.split(' ')[0]}.</p>
+                                        <p className="mt-3 text-stone-200">Thoth will remember you as a <strong className="capitalize">{signupDone.plan}</strong>{signupDone.plan === 'seeker' ? ' — your free registration is complete.' : ' pre-subscriber. We will email and text you when checkout opens — nothing has been charged.'}</p>
+                                        <button type="button" className="btn btn-gold mt-6 w-full" onClick={openSpeak}>Speak with Thoth</button>
+                                    </section>
+                                ) : (
+                                    <form className="card mt-8 flex w-full flex-col gap-4" onSubmit={submitSignup} noValidate>
+                                        <div>
+                                            <label htmlFor="signup-name" className="label">Your name</label>
+                                            <input id="signup-name" className="field w-full" autoComplete="name" placeholder="Your name" value={signup.name} onChange={(e) => setSignup({ ...signup, name: e.target.value })} />
+                                            {signupErrors.name && <p className="mt-1 text-sm text-red-300">{signupErrors.name}</p>}
+                                        </div>
+                                        <div>
+                                            <label htmlFor="signup-email" className="label">Email address</label>
+                                            <input id="signup-email" type="email" className="field w-full" autoComplete="email" placeholder="you@example.com" value={signup.email} onChange={(e) => setSignup({ ...signup, email: e.target.value })} />
+                                            {signupErrors.email && <p className="mt-1 text-sm text-red-300">{signupErrors.email}</p>}
+                                        </div>
+                                        <div>
+                                            <label htmlFor="signup-phone" className="label">Phone number</label>
+                                            <input id="signup-phone" type="tel" className="field w-full" autoComplete="tel" placeholder="(555) 555-5555" value={signup.phone} onChange={(e) => setSignup({ ...signup, phone: e.target.value })} />
+                                            {signupErrors.phone && <p className="mt-1 text-sm text-red-300">{signupErrors.phone}</p>}
+                                        </div>
+                                        <fieldset>
+                                            <legend className="label">Choose your path</legend>
+                                            <div className="flex flex-col gap-2">
+                                                {PLANS.map((plan) => (
+                                                    <label key={plan.key} className={`flex min-h-[52px] cursor-pointer items-center gap-3 rounded-xl border px-3 py-2 ${signup.plan === plan.key ? 'border-amber-300/70 bg-amber-300/10' : 'border-white/10 hover:bg-white/5'}`}>
+                                                        <input type="radio" name="plan" value={plan.key} checked={signup.plan === plan.key} onChange={() => setSignup({ ...signup, plan: plan.key })} className="h-5 w-5 accent-amber-300" />
+                                                        <span className="flex-1"><strong className="text-stone-50">{plan.name}</strong> <span className="text-sm text-stone-400">— {plan.tagline}</span></span>
+                                                        <span className="text-sm text-amber-100">{plan.monthly === 0 ? 'Free' : `$${plan.monthly}/mo later`}</span>
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        </fieldset>
+                                        <label className="flex cursor-pointer items-start gap-3 text-sm text-stone-300">
+                                            <input type="checkbox" checked={signup.consent} onChange={(e) => setSignup({ ...signup, consent: e.target.checked })} className="mt-0.5 h-5 w-5 shrink-0 accent-amber-300" />
+                                            <span>Yes — send me Thoth updates by email and text, including when paid checkout opens.</span>
+                                        </label>
+                                        {signupErrors.consent && <p className="text-sm text-red-300">{signupErrors.consent}</p>}
+                                        {error && <p className="rounded-xl border border-red-300/40 bg-red-300/10 px-3 py-2 text-sm text-red-100" role="alert">{error}</p>}
+                                        <button type="submit" className="btn btn-gold w-full !min-h-[56px] text-base" disabled={busy === 'signup'}>
+                                            {busy === 'signup' ? 'Registering…' : signup.plan === 'seeker' ? '𓂀 Register free as Seeker' : `𓂀 Pre-subscribe to ${PLANS.find((x) => x.key === signup.plan)?.name} — no charge today`}
+                                        </button>
+                                        <p className="text-center text-xs text-stone-500">Your email and phone are used only for Thoth updates and your subscription — never sold. Paid plans: this reserves your place only; checkout is coming soon and no payment is taken now.</p>
+                                    </form>
+                                )}
+                                <button type="button" className="mt-5 text-sm font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => setView('pricing')}>Compare plans &amp; pricing</button>
+                            </div>
+                        </div>
+                    )}
                     {view === 'pricing' && (
                         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
                             <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
                                 <ThothMark size={104} className="shadow-[0_0_36px_rgba(231,196,118,0.35)]" />
                                 <h1 className="mt-4 text-center !text-4xl text-amber-50 sm:!text-5xl">Choose your path</h1>
-                                <p className="mt-3 max-w-2xl text-center text-stone-300">Start free as a Seeker. When Thoth becomes part of your daily work, step up to Scribe or Polymath. Paid checkout is coming soon — join the waitlist and we will tell you the moment it opens. No card is taken today.</p>
+                                <p className="mt-3 max-w-2xl text-center text-stone-300">Start free as a Seeker. When Thoth becomes part of your daily work, step up to Scribe or Polymath. Sign up with your email and phone number: Seeker registration is immediate and free. Scribe and Polymath are pre-subscription — reserve your place now, checkout is coming soon, and no card is taken today.</p>
                                 <div className="mt-6 flex rounded-full border border-white/15 bg-white/[0.04] p-1" role="group" aria-label="Billing period">
                                     {[['monthly', 'Monthly'], ['annual', 'Annual · save ~25%']].map(([key, label]) => (
                                         <button key={key} type="button" aria-pressed={billing === key} onClick={() => setBilling(key)}
@@ -613,11 +763,9 @@ export default function Page() {
                                                     <li key={f} className="flex gap-2"><span aria-hidden="true" className="text-[#e7c476]">✓</span><span>{f}</span></li>
                                                 ))}
                                             </ul>
-                                            {plan.key === 'seeker' ? (
-                                                <button type="button" className="btn btn-ghost mt-7 w-full" onClick={openSpeak}>Current plan — start free</button>
-                                            ) : (
-                                                <button type="button" className="btn btn-gold mt-7 w-full" onClick={() => { setWaitlistPlan(plan.name); setWaitlistDone(''); }}>{plan.cta}</button>
-                                            )}
+                                            <button type="button" className={`btn mt-7 w-full ${plan.key === 'seeker' ? 'btn-ghost' : 'btn-gold'}`} onClick={() => openSignup(plan.key)}>
+                                                {plan.key === 'seeker' ? 'Sign up free as Seeker' : `Pre-subscribe to ${plan.name}`}
+                                            </button>
                                         </article>
                                     ))}
                                 </div>

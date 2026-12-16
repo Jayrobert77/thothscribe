@@ -76,7 +76,12 @@ function buildPrompt(input) {
             .map((m) => `${m.role === 'thoth' ? 'Thoth' : 'Seeker'}: ${m.text}`)
             .join('\n');
         const chamber = CHAMBERS[input.chamber] || CHAMBERS.speak;
-        return `Speak directly with the seeker as Thoth, in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, and deep study (sacred geometry, mathematics, invention). Keep replies conversational and under 180 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
+        const webText = input.webResults?.length
+            ? `\n\nWeb search results (answer current/external facts from these sources, cite claims like [1], [2]; do not invent facts beyond them):\n${sourcesBlock(input.webResults)}`
+            : input.webUnavailable
+                ? '\n\nWeb search was requested/needed but is unavailable right now. Say so plainly and do not present current facts as known; answer only what is timeless or clearly labelled as uncertain.'
+                : '';
+        return `Speak directly with the seeker as Thoth, in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. You help with writing, coding, design and promotion, and deep study (sacred geometry, mathematics, invention). Keep replies conversational and under 180 words unless asked for depth; end with one clear next step or question when useful. Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}${codexText}${webText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -192,6 +197,110 @@ function demoGeneration(input) {
 }
 
 
+// --- Web search -------------------------------------------------------------
+// Free, keyless search: Bing HTML, DuckDuckGo Lite, Wikipedia API
+// fallbacks (no API key). Honest limits: these are unofficial scrape
+// endpoints — they can rate-limit/bot-challenge or change markup; when it fails we
+// say search was unavailable instead of inventing current facts. Upgrade
+// path: a keyed API (Brave/Tavily/Serper) behind THOTH_SEARCH_API_KEY.
+// Only the seeker's query leaves the server — no project/Codex data.
+
+const SEARCH_HINTS = /\b(search|look ?up|google|latest|news|today|tonight|yesterday|this week|current(ly)?|recent|price|cost of|weather|forecast|score|who won|when (is|does|did)|release date|stock|exchange rate|trending|happening)\b/i;
+
+function needsSearch(message, force) {
+    if (force) return true;
+    return SEARCH_HINTS.test(message || '');
+}
+
+function stripTags(html) {
+    return html
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'")
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+        .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+async function fetchWithTimeout(url, ms = 4000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+        return await fetch(url, {
+            signal: controller.signal,
+            // Plain Mozilla UA: DDG Lite serves a bot-challenge page to
+            // bot-identifying user agents (verified locally 2026-12-15).
+            headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'text/html,application/json', 'Accept-Language': 'en-US,en;q=0.9' }
+        });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+
+async function searchBing(query) {
+    const res = await fetchWithTimeout(`https://www.bing.com/search?q=${encodeURIComponent(query)}`);
+    if (!res.ok) throw new Error(`Bing ${res.status}`);
+    const html = await res.text();
+    const blocks = [...html.matchAll(/<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?/g)];
+    const results = blocks.slice(0, 5).map((m) => {
+        let url = m[1].replace(/&amp;/g, '&');
+        const u = url.match(/[?&]u=a1([^&]+)/);
+        if (u) {
+            try { url = Buffer.from(decodeURIComponent(u[1]), 'base64').toString('utf8'); } catch { /* keep redirect */ }
+        }
+        return { title: stripTags(m[2]).slice(0, 160), url, snippet: stripTags(m[3] || '').slice(0, 320) };
+    }).filter((r) => r.title && /^https?:\/\//.test(r.url));
+    if (!results.length) throw new Error('Bing returned no results');
+    return results;
+}
+
+async function searchDuckDuckGo(query) {
+    const res = await fetchWithTimeout(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`);
+    if (!res.ok && res.status !== 202) throw new Error(`DDG ${res.status}`);
+    const html = await res.text();
+    const links = [...html.matchAll(/<a[^>]+class='result-link'[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
+    const snippets = [...html.matchAll(/<td[^>]+class='result-snippet'[^>]*>([\s\S]*?)<\/td>/g)];
+    const results = links.slice(0, 5).map((m, i) => {
+        let url = m[1].replace(/&amp;/g, '&');
+        const uddg = url.match(/[?&]uddg=([^&]+)/);
+        if (uddg) { try { url = decodeURIComponent(uddg[1]); } catch { /* keep raw */ } }
+        if (url.startsWith('//')) url = `https:${url}`;
+        return { title: stripTags(m[2]).slice(0, 160), url, snippet: stripTags(snippets[i]?.[1] || '').slice(0, 320) };
+    }).filter((r) => r.title && /^https?:\/\//.test(r.url));
+    if (!results.length) throw new Error('DDG returned no results');
+    return results;
+}
+
+async function searchWikipedia(query) {
+    const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=4&srsearch=${encodeURIComponent(query)}`;
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) throw new Error(`Wikipedia ${res.status}`);
+    const data = await res.json();
+    const results = (data?.query?.search || []).map((r) => ({
+        title: r.title,
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(r.title.replace(/ /g, '_'))}`,
+        snippet: stripTags(r.snippet || '').slice(0, 320)
+    }));
+    if (!results.length) throw new Error('Wikipedia returned no results');
+    return results;
+}
+
+async function webSearch(query) {
+    // Bing HTML first (most reliable keyless in local tests), then
+    // DuckDuckGo Lite (bot-challenges under load), then Wikipedia.
+    for (const [backend, fn] of [['bing-html', searchBing], ['duckduckgo-lite', searchDuckDuckGo], ['wikipedia', searchWikipedia]]) {
+        try {
+            return { results: await fn(query), backend };
+        } catch { /* try next backend */ }
+    }
+    return { results: [], backend: null };
+}
+
+function sourcesBlock(results) {
+    return results.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}${r.snippet ? `\n    ${r.snippet}` : ''}`).join('\n');
+}
+
 const WORKERS_AI_MODEL = process.env.THOTH_WORKERS_AI_MODEL || '@cf/openai/gpt-oss-120b';
 
 async function workersAiBinding() {
@@ -262,13 +371,34 @@ export async function POST(request) {
         history: Array.isArray(body?.history)
             ? body.history.slice(-8).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 1000) })).filter((m) => m.text)
             : [],
-        codex: codexLines(body?.codex)
+        codex: codexLines(body?.codex),
+        webResults: [],
+        webUnavailable: false
     };
+
+    // Web search for speak mode when the question needs current facts or
+    // the seeker toggled "Search the web" on.
+    let searchMeta = null;
+    if (mode === 'speak' && needsSearch(input.message, body?.search === true)) {
+        const { results, backend } = await webSearch(input.message.slice(0, 200));
+        input.webResults = results;
+        input.webUnavailable = results.length === 0;
+        searchMeta = { searched: true, backend, sources: results };
+    }
+    const withSources = (text) =>
+        input.webResults.length
+            ? `${text}\n\nSources:\n${input.webResults.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}`).join('\n')}`
+            : text;
+    const respond = (payload) => Response.json(searchMeta ? { ...payload, ...searchMeta } : payload);
 
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
     if (!ai && !apiKey) {
-        return Response.json({ text: demoGeneration(input), source: 'demo' });
+        const demo = demoGeneration(input);
+        return respond({
+            text: withSources(input.webUnavailable ? `${demo}\n\n(Web search is unavailable right now, so I cannot check current facts.)` : demo),
+            source: 'demo'
+        });
     }
 
     if (liveRateLimitExceeded(request)) {
@@ -281,18 +411,18 @@ export async function POST(request) {
     if (ai) {
         try {
             const text = await runWorkersAi(ai, input);
-            if (text) return Response.json({ text, source: 'workers-ai' });
+            if (text) return respond({ text: withSources(text), source: 'workers-ai' });
             if (!apiKey) {
-                return Response.json({
-                    text: demoGeneration(input),
+                return respond({
+                    text: withSources(demoGeneration(input)),
                     source: 'demo',
                     warning: 'Thoth\'s live brain returned no text; showing demo generation instead.'
                 });
             }
         } catch {
             if (!apiKey) {
-                return Response.json({
-                    text: demoGeneration(input),
+                return respond({
+                    text: withSources(demoGeneration(input)),
                     source: 'demo',
                     warning: 'Thoth\'s live brain is resting (daily free allowance may be used up); showing demo generation instead.'
                 });
@@ -323,8 +453,8 @@ export async function POST(request) {
             })
         });
         if (!res.ok) {
-            return Response.json({
-                text: demoGeneration(input),
+            return respond({
+                text: withSources(demoGeneration(input)),
                 source: 'demo',
                 warning: `OpenAI request failed (${res.status}); showing demo generation instead.`
             });
@@ -332,16 +462,16 @@ export async function POST(request) {
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content?.trim();
         if (!text) {
-            return Response.json({
-                text: demoGeneration(input),
+            return respond({
+                text: withSources(demoGeneration(input)),
                 source: 'demo',
                 warning: 'OpenAI returned no text; showing demo generation instead.'
             });
         }
-        return Response.json({ text, source: 'openai' });
+        return respond({ text: withSources(text), source: 'openai' });
     } catch {
-        return Response.json({
-            text: demoGeneration(input),
+        return respond({
+            text: withSources(demoGeneration(input)),
             source: 'demo',
             warning: 'Could not reach OpenAI; showing demo generation instead.'
         });
