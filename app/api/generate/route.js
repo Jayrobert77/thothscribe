@@ -238,6 +238,19 @@ async function fetchWithTimeout(url, ms = 4000) {
 }
 
 
+async function searchHackerNews(query) {
+    const res = await fetchWithTimeout(`https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(query)}&hitsPerPage=5&tags=story`);
+    if (!res.ok) throw new Error(`HN ${res.status}`);
+    const data = await res.json();
+    const results = (data?.hits || []).filter((h) => h.title && h.url).map((h) => ({
+        title: h.title.slice(0, 160),
+        url: h.url,
+        snippet: `${h.created_at ? h.created_at.slice(0, 10) + ' — ' : ''}${h.points || 0} points on Hacker News`
+    }));
+    if (!results.length) throw new Error('HN returned no results');
+    return results;
+}
+
 async function searchBing(query) {
     const res = await fetchWithTimeout(`https://www.bing.com/search?q=${encodeURIComponent(query)}`);
     if (!res.ok) throw new Error(`Bing ${res.status}`);
@@ -286,15 +299,41 @@ async function searchWikipedia(query) {
     return results;
 }
 
-async function webSearch(query) {
-    // Bing HTML first (most reliable keyless in local tests), then
-    // DuckDuckGo Lite (bot-challenges under load), then Wikipedia.
-    for (const [backend, fn] of [['bing-html', searchBing], ['duckduckgo-lite', searchDuckDuckGo], ['wikipedia', searchWikipedia]]) {
+function cleanSearchQuery(message) {
+    return (message || '')
+        .replace(/^\s*(please\s+)?(search( the web)?( for)?|look (it |this )?up|google)\s*[:\-]?\s*/i, '')
+        .trim() || message;
+}
+
+function relevantResults(query, results) {
+    const stop = ['the','and','for','what','latest','news','about','with','from','version','search','web','please','tell','give'];
+    const terms = [...new Set(query.toLowerCase().replace(/[^a-z0-9. ]/g, ' ').split(/\s+/)
+        .map((t) => t.replace(/^\.|\.$/g, ''))
+        .filter((t) => t.length > 2 && !stop.includes(t)))];
+    if (!terms.length) return results;
+    const need = terms.length >= 3 ? 2 : 1;
+    return results.filter((r) => {
+        const hay = `${r.title} ${r.snippet}`.toLowerCase();
+        return terms.filter((t) => hay.includes(t)).length >= need;
+    });
+}
+
+async function webSearch(rawQuery) {
+    // Bing HTML first, then DuckDuckGo Lite, then Wikipedia. From
+    // Cloudflare IPs Bing sometimes serves generic portal/junk results,
+    // so a backend only wins if its results are actually relevant to
+    // the query; otherwise fall through to the next backend.
+    const query = cleanSearchQuery(rawQuery);
+    let fallback = null;
+    for (const [backend, fn] of [['hacker-news', searchHackerNews], ['bing-html', searchBing], ['duckduckgo-lite', searchDuckDuckGo], ['wikipedia', searchWikipedia]]) {
         try {
-            return { results: await fn(query), backend };
+            const results = await fn(query);
+            const relevant = relevantResults(query, results);
+            if (relevant.length >= 2) return { results: relevant, backend };
+            if (relevant.length === 1 && !fallback) fallback = { results: relevant, backend };
         } catch { /* try next backend */ }
     }
-    return { results: [], backend: null };
+    return fallback || { results: [], backend: null };
 }
 
 function sourcesBlock(results) {
