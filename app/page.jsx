@@ -671,18 +671,20 @@ export default function Page() {
                 const AC = window.AudioContext || window.webkitAudioContext;
                 const ctx = new AC();
                 const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-                const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.90;
-                const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 6;
-                const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7000; top.gain.value = -2;
+                const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.95;
+                const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 3;
+                const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 3000; presence.Q.value = 1.1; presence.gain.value = 2;
+                const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7500; top.gain.value = -1.5;
                 const comp = ctx.createDynamicsCompressor();
-                const dry = ctx.createGain(); dry.gain.value = 0.85;
-                const wet = ctx.createGain(); wet.gain.value = 0.22;
+                comp.threshold.value = -18; comp.ratio.value = 2.5; comp.attack.value = 0.008; comp.release.value = 0.18;
+                const dry = ctx.createGain(); dry.gain.value = 0.92;
+                const wet = ctx.createGain(); wet.gain.value = 0.10;
                 const verb = ctx.createConvolver();
-                const irLen = Math.floor(ctx.sampleRate * 1.8);
+                const irLen = Math.floor(ctx.sampleRate * 1.2);
                 const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
                 for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < irLen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 2.6); }
                 verb.buffer = ir;
-                src.connect(bass); bass.connect(top); top.connect(comp);
+                src.connect(bass); bass.connect(presence); presence.connect(top); top.connect(comp);
                 comp.connect(dry); dry.connect(ctx.destination);
                 comp.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
                 audioRef.current = { pause: () => { try { src.stop(); } catch { /* done */ } ctx.close().catch(() => {}); } };
@@ -712,9 +714,26 @@ export default function Page() {
         return `${when}${who}. I am Thoth, and I am ready for whatever you need — writing, business, personal counsel, code, design, or a task done for you.${last} What shall we create?`;
     }
 
+    // Pre-rendered greeting in Thoth's cloned video voice (YourTTS zero-shot
+    // from Jay's reference video, mastered to its ~93 Hz pitch). Falls back
+    // to the live server voice if the file cannot play.
+    async function playClonedGreeting() {
+        setSpeaking(true);
+        try {
+            const audio = new Audio('/audio/thoth-greeting.mp3');
+            audioRef.current = audio;
+            await audio.play();
+            await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; });
+        } catch {
+            await speakAloud(greetingText(), true);
+        } finally {
+            setSpeaking(false);
+        }
+    }
+
     function hearThothVoice() {
         setVoiceOn(true);
-        speakAloud(greetingText(), true);
+        playClonedGreeting();
     }
 
     function openSignup(planKey = 'seeker') {
