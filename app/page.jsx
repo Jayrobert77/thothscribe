@@ -30,16 +30,17 @@ const CONVERSATIONS_KEY = 'thoth-conversations-v1';
 const USAGE_KEY = 'thoth-usage-v1';
 const WAITLIST_KEY = 'thoth-waitlist-v1';
 const SIGNUP_KEY = 'thoth-signup-v1';
+const ACCOUNT_KEY = 'thoth-account-v1';
 const FREE_DAILY_LIMIT = 20;
 
 const PLANS = [
     {
         key: 'seeker', name: 'Seeker', tagline: 'Begin the path', monthly: 0, annual: 0, cta: 'Current plan',
-        features: ['Chat with all 7 chambers', '20 messages a day', '1 project, saved in your browser', 'Starter questions & voice replies', 'Meet Thoth videos']
+        features: ['Chat with all 7 chambers', '20 messages a day', 'Free account + cloud saving across devices', 'Starter questions & voice replies', 'Meet Thoth videos']
     },
     {
         key: 'scribe', name: 'Scribe', tagline: 'For writers & builders', monthly: 12, annual: 9, cta: 'Upgrade to Scribe', popular: true,
-        features: ['Unlimited chat with live AI brain', 'Unlimited projects + cloud saving', 'Codex memory across every chamber', 'Manuscript generation & export', 'Priority voice replies']
+        features: ['Unlimited chat with live AI brain', 'Unlimited projects, cloud-saved', 'Codex memory across every chamber', 'Manuscript generation & export', 'Priority voice replies']
     },
     {
         key: 'polymath', name: 'Polymath', tagline: 'The full temple', monthly: 29, annual: 23, cta: 'Upgrade to Polymath',
@@ -224,6 +225,18 @@ export default function Page() {
     const [signupDone, setSignupDone] = useState(null);
     const audioRef = useRef(null);
     const [listening, setListening] = useState(false);
+    const [converseOn, setConverseOn] = useState(false);
+    const [speaking, setSpeaking] = useState(false);
+    const converseRef = useRef(false);
+    const recRef = useRef(null);
+    const [account, setAccount] = useState(null); // { email, name, plan }
+    const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' });
+    const [authBusy, setAuthBusy] = useState(false);
+    const [cloudStatus, setCloudStatus] = useState('');
+    const [cloudChoice, setCloudChoice] = useState(false); // cloud copy awaits Load-vs-Keep choice
+    const accountTokenRef = useRef('');
+    const cloudReadyRef = useRef(false); // autosave only after sync direction is settled
+    const pendingVaultRef = useRef(null);
     const firstSave = useRef(true);
     const activeChatIdRef = useRef(null);
 
@@ -288,6 +301,142 @@ export default function Page() {
         if (!loaded) return;
         try { localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(conversations.slice(0, 50))); } catch { /* storage unavailable */ }
     }, [conversations, loaded]);
+
+    // ---- Accounts + cloud memory (8.0) ----
+    // Local storage stays the working copy; the cloud vault is the copy
+    // that follows the seeker across devices. Autosave never runs until
+    // the sync direction is settled, so signing in on a second device
+    // can never silently overwrite the first device's work.
+    async function accountApi(body, token = accountTokenRef.current) {
+        const res = await fetch('/api/account', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify(body)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) throw new Error(data.error || 'Accounts could not be reached just now.');
+        return data;
+    }
+
+    function rememberAccount(token, lastSavedAt) {
+        accountTokenRef.current = token;
+        try { localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ token, lastSavedAt: lastSavedAt || null })); } catch { /* ignore */ }
+    }
+
+    function adoptVault(vault) {
+        if (Array.isArray(vault.projects) && vault.projects.length) {
+            setProjects(vault.projects);
+            setActiveId(vault.projects.some((p) => p.id === vault.activeId) ? vault.activeId : vault.projects[0].id);
+        }
+        if (Array.isArray(vault.conversations)) setConversations(vault.conversations.filter((c) => c && Array.isArray(c.messages)));
+        pendingVaultRef.current = null;
+        setCloudChoice(false);
+        cloudReadyRef.current = true;
+        rememberAccount(accountTokenRef.current, vault.savedAt);
+        setCloudStatus(`☁️ Cloud copy loaded${vault.savedAt ? ` (saved ${new Date(vault.savedAt).toLocaleString()})` : ''}. Autosave is on.`);
+    }
+
+    async function cloudSaveNow(projectsArg = projects, conversationsArg = conversations) {
+        if (!accountTokenRef.current) return;
+        setCloudStatus('☁️ Saving to your cloud…');
+        try {
+            const data = await accountApi({ action: 'save', projects: projectsArg, conversations: conversationsArg.slice(0, 50), activeId });
+            cloudReadyRef.current = true;
+            pendingVaultRef.current = null;
+            setCloudChoice(false);
+            rememberAccount(accountTokenRef.current, data.savedAt);
+            setCloudStatus(`☁️ Saved to your cloud at ${new Date(data.savedAt).toLocaleTimeString()} — ${data.projects} project(s), ${data.conversations} conversation(s).`);
+        } catch (e) {
+            setCloudStatus(`⚠️ Cloud save failed: ${e.message} Your work is still saved in this browser.`);
+        }
+    }
+
+    async function signInOrRegister(mode) {
+        if (authBusy) return;
+        setAuthBusy(true);
+        setCloudStatus(mode === 'register' ? 'Creating your account…' : 'Signing in…');
+        try {
+            const data = await accountApi({ action: mode, name: authForm.name, email: authForm.email, password: authForm.password }, '');
+            rememberAccount(data.token, null);
+            setAccount(data.profile);
+            setTimeout(() => speakAloud(`Welcome${data.profile?.name ? ', ' + data.profile.name : ''}. I am Thoth — ready for whatever you need. What shall we create?`, true), 400);
+            setAuthForm({ name: '', email: '', password: '' });
+            if (mode === 'register' || !data.cloudSavedAt) {
+                cloudReadyRef.current = true;
+                setCloudStatus(mode === 'register'
+                    ? '𓂀 Account created. Saving this device’s work to your cloud…'
+                    : '𓂀 Welcome back. No cloud copy yet — saving this device’s work…');
+                await cloudSaveNow();
+            } else {
+                const { vault } = await accountApi({ action: 'load' });
+                const pristine = projects.length === 1 && projects[0].title === 'The Thirteenth Wisdom' && conversations.length === 0;
+                if (vault && pristine) {
+                    adoptVault(vault);
+                } else if (vault) {
+                    pendingVaultRef.current = vault;
+                    setCloudChoice(true);
+                    setCloudStatus(`☁️ A cloud copy from ${new Date(vault.savedAt).toLocaleString()} exists (${vault.projects?.length || 0} project(s)). Load it here, or keep this device’s work and replace the cloud copy. Nothing is overwritten until you choose.`);
+                } else {
+                    cloudReadyRef.current = true;
+                    await cloudSaveNow();
+                }
+            }
+        } catch (e) {
+            setCloudStatus(`⚠️ ${e.message}`);
+        } finally {
+            setAuthBusy(false);
+        }
+    }
+
+    async function signOut() {
+        try { await accountApi({ action: 'logout' }); } catch { /* session may already be gone */ }
+        accountTokenRef.current = '';
+        cloudReadyRef.current = false;
+        pendingVaultRef.current = null;
+        setCloudChoice(false);
+        setAccount(null);
+        try { localStorage.removeItem(ACCOUNT_KEY); } catch { /* ignore */ }
+        setCloudStatus('Signed out. Your work stays in this browser and in your cloud copy.');
+    }
+
+    // Restore a signed-in session on load. Autosave resumes only if this
+    // device was the last one to save; otherwise ask before overwriting.
+    useEffect(() => {
+        if (!loaded) return;
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || 'null'); } catch { saved = null; }
+        if (!saved?.token) return;
+        accountTokenRef.current = saved.token;
+        accountApi({ action: 'me' }).then(async (data) => {
+            setAccount(data.profile);
+            if (!data.cloudSavedAt) {
+                cloudReadyRef.current = true;
+                setCloudStatus('☁️ Signed in. Autosave to your cloud is on.');
+            } else if (saved.lastSavedAt === data.cloudSavedAt) {
+                cloudReadyRef.current = true;
+                setCloudStatus(`☁️ Signed in — cloud copy saved ${new Date(data.cloudSavedAt).toLocaleString()}. Autosave is on.`);
+            } else {
+                const { vault } = await accountApi({ action: 'load' });
+                if (vault) {
+                    pendingVaultRef.current = vault;
+                    setCloudChoice(true);
+                    setCloudStatus(`☁️ Signed in. A cloud copy from ${new Date(vault.savedAt).toLocaleString()} is newer than this device’s last save. Load it, or keep this device’s work.`);
+                }
+            }
+        }).catch(() => {
+            accountTokenRef.current = '';
+            try { localStorage.removeItem(ACCOUNT_KEY); } catch { /* ignore */ }
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loaded]);
+
+    // Debounced cloud autosave once sync direction is settled.
+    useEffect(() => {
+        if (!loaded || !account || !cloudReadyRef.current) return undefined;
+        const t = setTimeout(() => { cloudSaveNow(projects, conversations); }, 4000);
+        return () => clearTimeout(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [projects, conversations, account, loaded]);
 
     useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
     const activeConversation = conversations.find((c) => c.id === activeChatId) || null;
@@ -486,15 +635,19 @@ export default function Page() {
     }
 
     function browserSpeak(cleanText) {
-        if (!window.speechSynthesis) return;
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(cleanText.slice(0, 1200));
-        utter.rate = 0.92;
-        utter.pitch = 0.8;
-        const voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
-        const deep = voices.find((v) => /male|david|daniel|george|arthur|brian/i.test(v.name)) || voices[0];
-        if (deep) utter.voice = deep;
-        window.speechSynthesis.speak(utter);
+        return new Promise((resolve) => {
+            if (!window.speechSynthesis) { resolve(); return; }
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(cleanText.slice(0, 1200));
+            utter.rate = 0.92;
+            utter.pitch = 0.8;
+            const voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
+            const deep = voices.find((v) => /male|david|daniel|george|arthur|brian/i.test(v.name)) || voices[0];
+            if (deep) utter.voice = deep;
+            utter.onend = () => resolve();
+            utter.onerror = () => resolve();
+            window.speechSynthesis.speak(utter);
+        });
     }
 
     async function speakAloud(text, force = false) {
@@ -513,15 +666,30 @@ export default function Page() {
             if (audioRef.current) { audioRef.current.pause(); URL.revokeObjectURL(audioRef.current.src); }
             const audio = new Audio(URL.createObjectURL(blob));
             audioRef.current = audio;
+            setSpeaking(true);
             await audio.play();
+            await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; });
         } catch {
-            browserSpeak(cleanText);
+            setSpeaking(true);
+            await browserSpeak(cleanText);
+        } finally {
+            setSpeaking(false);
         }
+    }
+
+    function greetingText() {
+        const name = account?.name || registered?.name || '';
+        const isOwner = /jay/i.test(name) || /masterjay/i.test(account?.email || '');
+        const hour = new Date().getHours();
+        const when = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+        const who = isOwner ? ', Jay — welcome home, Keeper' : name ? `, ${name}` : '';
+        const last = project?.title && project.title !== 'The Thirteenth Wisdom' ? ` Last we worked on “${project.title}.”` : '';
+        return `${when}${who}. I am Thoth, and I am ready for whatever you need — writing, business, personal counsel, code, design, or a task done for you.${last} What shall we create?`;
     }
 
     function hearThothVoice() {
         setVoiceOn(true);
-        speakAloud('I am Thoth, keeper of the Codex. Speak, and I will answer — in my own voice.', true);
+        speakAloud(greetingText(), true);
     }
 
     function openSignup(planKey = 'seeker') {
@@ -908,12 +1076,61 @@ export default function Page() {
         setChatInput('');
         if (agentOn || detectAgentIntent(message)) {
             await runAgent(message, history);
-            return;
+            return '';
         }
         const data = await streamSpeak(message, history);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
-        speakAloud(reply);
+        await speakAloud(reply);
+        return reply;
+    }
+
+    // Continuous voice conversation: listen -> transcribe -> Thoth replies
+    // aloud (living avatar moves) -> listen again, until switched off.
+    function listenOnce() {
+        return new Promise((resolve) => {
+            const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+            if (!Recognition) { resolve(''); return; }
+            const rec = new Recognition();
+            recRef.current = rec;
+            rec.lang = 'en-US';
+            rec.interimResults = false;
+            setListening(true);
+            let done = false;
+            const finish = (text) => { if (!done) { done = true; setListening(false); resolve(text || ''); } };
+            rec.onresult = (event) => finish(event.results[0][0].transcript);
+            rec.onend = () => finish('');
+            rec.onerror = () => finish('');
+            try { rec.start(); } catch { finish(''); }
+        });
+    }
+
+    async function toggleConverse() {
+        if (converseRef.current) {
+            converseRef.current = false;
+            setConverseOn(false);
+            try { recRef.current?.stop(); } catch { /* ignore */ }
+            window.speechSynthesis?.cancel();
+            audioRef.current?.pause();
+            setSpeaking(false); setListening(false);
+            return;
+        }
+        const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+        if (!Recognition) {
+            setError('Voice conversation needs a browser with speech recognition (Chrome/Edge, or Safari on iPhone). You can still type, and Thoth speaks back.');
+            return;
+        }
+        converseRef.current = true;
+        setConverseOn(true);
+        setVoiceOn(true);
+        await speakAloud('I am Thoth. I am listening — speak to me.', true);
+        while (converseRef.current) {
+            const heard = await listenOnce();
+            if (!converseRef.current) break;
+            if (!heard.trim()) { await new Promise((r) => setTimeout(r, 600)); continue; }
+            await sendChat(null, heard.trim());
+        }
+        setConverseOn(false);
     }
 
     function listen() {
@@ -1026,6 +1243,39 @@ export default function Page() {
                     <span className="min-w-0 text-xs leading-snug text-stone-300">Seeker · {Math.min(usage.count, FREE_DAILY_LIMIT)}/{FREE_DAILY_LIMIT} messages today</span>
                     <button type="button" className="ml-auto shrink-0 text-sm font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => { setView('pricing'); setSidebarOpen(false); }}>Upgrade</button>
                 </div>
+                <div className="mt-3 rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-amber-100">☁️ Your account &amp; cloud memory</p>
+                    {account ? (
+                        <>
+                            <p className="mt-1.5 break-all text-xs leading-snug text-stone-300">Signed in as <strong className="text-stone-50">{account.email}</strong> · <span className="capitalize">{account.plan}</span> plan. Your projects, Codex, and conversations follow you to any device.</p>
+                            {cloudChoice && (
+                                <div className="mt-2 flex flex-col gap-2">
+                                    <button type="button" className="btn btn-gold w-full" onClick={() => pendingVaultRef.current && adoptVault(pendingVaultRef.current)}>Load cloud copy here</button>
+                                    <button type="button" className="btn btn-ghost w-full" onClick={() => cloudSaveNow()}>Keep this device — replace cloud</button>
+                                </div>
+                            )}
+                            <div className="mt-2 flex gap-2">
+                                <button type="button" className="btn btn-ghost flex-1" onClick={() => cloudSaveNow()}>Save now</button>
+                                <button type="button" className="btn btn-ghost flex-1" onClick={signOut}>Sign out</button>
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <p className="mt-1.5 text-xs leading-snug text-stone-400">Create an account so Thoth remembers your projects and conversations on every device — free, no card.</p>
+                            <div className="mt-2 flex flex-col gap-2">
+                                <input className="field w-full" autoComplete="name" placeholder="Your name (new accounts)" aria-label="Your name" value={authForm.name} onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
+                                <input className="field w-full" type="email" autoComplete="email" placeholder="you@example.com" aria-label="Email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
+                                <input className="field w-full" type="password" autoComplete="current-password" placeholder="Password (8+ characters)" aria-label="Password" value={authForm.password} onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+                            </div>
+                            <div className="mt-2 flex gap-2">
+                                <button type="button" className="btn btn-gold flex-1" disabled={authBusy} onClick={() => signInOrRegister('register')}>Create account</button>
+                                <button type="button" className="btn btn-ghost flex-1" disabled={authBusy} onClick={() => signInOrRegister('login')}>Sign in</button>
+                            </div>
+                            <p className="mt-2 text-[11px] leading-snug text-stone-500">Keep your password safe — email password reset is not wired yet. Thoth never sees or stores your password itself.</p>
+                        </>
+                    )}
+                    {cloudStatus && <p className="mt-2 text-xs leading-snug text-teal-100" role="status">{cloudStatus}</p>}
+                </div>
                 <p className="label mt-6">Chambers — what Thoth does</p>
                 <nav className="flex flex-col gap-1" aria-label="Chambers">
                     {CHAMBERS.map((c) => (
@@ -1086,6 +1336,7 @@ export default function Page() {
                     <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); } }} aria-pressed={voiceOn}>
                         {voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off"}
                     </button>
+                    <button type="button" className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Thoth speaking… tap to stop" : "⏹ End conversation") : "🗣 Converse with Thoth"}</button>
                 </header>
                     {view === 'chat' && (
                         <>
@@ -1093,8 +1344,16 @@ export default function Page() {
                                 <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
                                     {chat.length === 0 && (
                                         <div className="flex flex-col items-center pt-4 text-center sm:pt-10">
-                                            <ThothMark size={148} className="shadow-[0_0_44px_rgba(231,196,118,0.35)]" />
+                                            <video src="/videos/thoth-living.mp4" poster="/images/poster-thoth-living.jpg" autoPlay muted loop playsInline preload="metadata" className="aspect-[3/2] w-full max-w-[420px] rounded-3xl border border-amber-300/40 bg-black object-cover shadow-[0_0_44px_rgba(231,196,118,0.35)]" aria-label="Thoth, your living Codex — gesturing as he speaks" />
+                                            <p className="mt-2 text-xs uppercase tracking-[0.25em] text-amber-200/80">THOTH AI · Your Living Codex Awaits</p>
                                             <h1 className="mt-5 !text-4xl text-amber-50 sm:!text-5xl">I am Thoth.</h1>
+                                            <p className="mt-3 max-w-xl text-stone-300">{greetingText()}</p>
+                                            <div className="mt-4 flex flex-wrap justify-center gap-2" aria-label="Suggested next actions">
+                                                <button type="button" className="btn btn-gold !rounded-full" onClick={() => sendChat(null, `Continue my project ${project?.title || ""} — where did we leave off and what is next?`)}>▶ Continue my project</button>
+                                                <button type="button" className="btn btn-ghost !rounded-full" onClick={() => openTool('organize')}>📅 Plan my day</button>
+                                                <button type="button" className="btn btn-ghost !rounded-full" onClick={() => sendChat(null, "Create something new with me — surprise me with an idea")}>✨ Create something</button>
+                                                <button type="button" className="btn btn-ghost !rounded-full" onClick={toggleConverse}>🗣 Talk with Thoth</button>
+                                            </div>
                                             <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your business, your personal goals, your code and design, sacred geometry, or the deep questions underneath them all. Ask for advice, or give me a task and I will get it done. Pick a chamber in the menu, or just ask.</p>
                                             <p className="mt-4 rounded-full border border-amber-300/40 bg-amber-300/10 px-4 py-2 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
                                             {!registered && <button type="button" className="btn btn-gold mt-5" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up with email &amp; phone</button>}
@@ -1117,6 +1376,12 @@ export default function Page() {
                                                     <button key={q} type="button" className="btn !rounded-full border border-teal-300/50 bg-teal-300/10 text-left text-teal-50" disabled={!!busy} onClick={() => (q.startsWith('📅') ? openTool('organize') : sendChat(null, q))}>{q}</button>
                                                 ))}
                                             </div>
+                                        </div>
+                                    )}
+                                    {chat.length > 0 && (speaking || converseOn) && (
+                                        <div className="flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-black/40 p-2">
+                                            <video src="/videos/thoth-living.mp4" poster="/images/poster-thoth-living.jpg" autoPlay muted loop playsInline className="h-16 w-24 shrink-0 rounded-xl object-cover" aria-label="Thoth speaking" />
+                                            <p className="text-sm text-amber-100">{listening ? '🎙 Thoth is listening…' : speaking ? '🗣 Thoth is speaking…' : '𓂀 Thoth is with you — speak when ready.'}</p>
                                         </div>
                                     )}
                                     {chat.map((m, i) => (
