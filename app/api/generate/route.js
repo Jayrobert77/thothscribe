@@ -1,6 +1,6 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
-import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL } from '../../../lib/brain.js';
+import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
 import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
@@ -389,7 +389,7 @@ async function cfEnv() {
 // fallback. Cost guard: existing per-IP hourly live limit applies,
 // plus max output tokens per route. Key never leaves the server.
 async function callGemini(env, prompt, maxTokens = 1000) {
-    const key = env.GEMINI_API_KEY;
+    const key = geminiKey(env);
     if (!key) return '';
     const model = env.GEMINI_MODEL || GEMINI_MODEL;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
@@ -407,7 +407,7 @@ async function callGemini(env, prompt, maxTokens = 1000) {
 }
 
 async function streamGemini(env, prompt, maxTokens, send) {
-    const key = env.GEMINI_API_KEY;
+    const key = geminiKey(env);
     if (!key) return '';
     const model = env.GEMINI_MODEL || GEMINI_MODEL;
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
@@ -533,7 +533,7 @@ async function streamSpeak(input, searchMeta, withSources) {
         send({ type: 'meta', ...(searchMeta || {}), model: ai ? route.model : null, tier: route.tier });
         let full = '';
         const reasons = [];
-        if (env.GEMINI_API_KEY && route.tier !== 'fast') {
+        if (geminiKey(env) && route.tier !== 'fast') {
             try {
                 full = await streamGemini(env, buildPrompt(input), route.maxTokens, send);
                 if (!full) reasons.push(emptyReason('gemini'));
@@ -677,7 +677,7 @@ async function handleAgent(request, input) {
         return Response.json({ text: plan.reply, plan, source, ...(warning ? { warning } : {}), ...(reasons?.length ? { fallbackReasons: reasons } : {}) });
     };
     const env0 = await cfEnv();
-    if (!ai && !apiKey && !env0.GEMINI_API_KEY) return fallback('demo-agent', fallbackWarning([], 'the built-in agent'));
+    if (!ai && !apiKey && !geminiKey(env0)) return fallback('demo-agent', fallbackWarning([], 'the built-in agent'));
     if (liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
@@ -689,7 +689,7 @@ async function handleAgent(request, input) {
             let source = '';
             const reasons = [];
             const env = await cfEnv();
-            if (env.GEMINI_API_KEY) {
+            if (geminiKey(env)) {
                 try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!text && ai) {
@@ -756,7 +756,7 @@ async function handleOrganizeDay(request, input) {
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
     const env0 = await cfEnv();
-    if (!ai && !apiKey && !env0.GEMINI_API_KEY) return fallback('demo-day', fallbackWarning([], 'the built-in organizer'));
+    if (!ai && !apiKey && !geminiKey(env0)) return fallback('demo-day', fallbackWarning([], 'the built-in organizer'));
     if (liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
@@ -768,7 +768,7 @@ async function handleOrganizeDay(request, input) {
             let source = '';
             const reasons = [];
             const env = await cfEnv();
-            if (env.GEMINI_API_KEY) {
+            if (geminiKey(env)) {
                 try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!text && ai) {
@@ -877,7 +877,7 @@ export async function POST(request) {
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
     const envEarly = await cfEnv();
-    if (!ai && !apiKey && !envEarly.GEMINI_API_KEY) {
+    if (!ai && !apiKey && !geminiKey(envEarly)) {
         const demo = demoGeneration(input);
         return respond({
             text: withSources(input.webUnavailable ? `${demo}\n\n(Web search is unavailable right now, so I cannot check current facts.)` : demo),
@@ -895,7 +895,7 @@ export async function POST(request) {
 
     const env = envEarly;
     const reasons = [];
-    if (env.GEMINI_API_KEY && pickRoute(input, env).tier !== 'fast') {
+    if (geminiKey(env) && pickRoute(input, env).tier !== 'fast') {
         try {
             const text = await callGemini(env, buildPrompt(input), pickRoute(input, env).maxTokens);
             if (text) {
