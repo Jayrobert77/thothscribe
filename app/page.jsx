@@ -5,6 +5,7 @@ import { LogoStamp } from '../components/logo-stamp';
 import { ThothMark } from '../components/thoth-mark';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
+import { isIcsText, icsToDayNotes } from '../lib/ics.js';
 
 const SAMPLE_INBOX = `From: Maria Chen <maria@brightpath.example>
 Subject: Q3 launch review — need your sign-off today
@@ -430,11 +431,17 @@ export default function Page() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [loaded]);
 
-    // Debounced cloud autosave once sync direction is settled.
+    // Debounced cloud autosave once sync direction is settled. 30s (was
+    // 4s) plus a flush when the tab hides: the free KV tier allows only
+    // 1,000 puts/day across all seekers, and 2026-12-17 that budget ran
+    // out and blocked writes until reset. The server also skips puts
+    // when the vault is unchanged. Local storage stays instant either way.
     useEffect(() => {
         if (!loaded || !account || !cloudReadyRef.current) return undefined;
-        const t = setTimeout(() => { cloudSaveNow(projects, conversations); }, 4000);
-        return () => clearTimeout(t);
+        const t = setTimeout(() => { cloudSaveNow(projects, conversations); }, 30000);
+        const flush = () => { if (document.visibilityState === 'hidden') cloudSaveNow(projects, conversations); };
+        document.addEventListener('visibilitychange', flush);
+        return () => { clearTimeout(t); document.removeEventListener('visibilitychange', flush); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [projects, conversations, account, loaded]);
 
@@ -842,16 +849,12 @@ export default function Page() {
         if (!file) return;
         file.text().then((text) => {
             let out = text;
-            if (/\.ics$/i.test(file.name) || text.includes('BEGIN:VCALENDAR')) {
-                // Cheap .ics read: event summaries + start times as notes.
-                const events = [];
-                let summary = ''; let start = '';
-                text.split(/\r?\n/).forEach((line) => {
-                    if (line.startsWith('SUMMARY')) summary = line.split(':').slice(1).join(':').trim();
-                    if (line.startsWith('DTSTART')) start = line.split(':').pop().trim();
-                    if (line.startsWith('END:VEVENT') && summary) { events.push(`Calendar: ${summary}${start ? ` (${start})` : ''}`); summary = ''; start = ''; }
-                });
-                out = events.join('\n') || text;
+            if (/\.ics$/i.test(file.name) || isIcsText(text)) {
+                // Real .ics read (lib/ics.js): next 7 days, seeker's own
+                // time zone, recurring events expanded, readable times.
+                const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+                out = icsToDayNotes(text, { timeZone: zone })
+                    || 'No events found in that calendar file for the next 7 days. Paste your calendar notes instead, or export a wider date range.';
             }
             setDayText((prev) => (prev ? `${prev}\n\n${out}` : out).slice(0, 12000));
             setNotice(`Imported ${file.name} — review it below, then tap Organize my day.`);
@@ -1094,6 +1097,7 @@ export default function Page() {
                 }
             }
             if (done?.text) return done;
+            if (done?.corrected && done?.text) return { text: done.text, sources: done?.sources || [] };
             if (full.trim()) return { text: full.trim(), sources: done?.sources || [] };
             throw new Error('empty stream');
         } catch {
@@ -1139,6 +1143,7 @@ export default function Page() {
             return '';
         }
         const data = await streamSpeak(message, history);
+        if (data?.warning) setNotice(data.warning);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
         await speakAloud(reply);
@@ -1279,9 +1284,9 @@ export default function Page() {
     if (liveCreationCtx) lastCreationCtxRef.current = liveCreationCtx;
 
     return (
-        <div id="top" className="flex h-dvh w-full overflow-hidden bg-[radial-gradient(ellipse_at_top,#232a52_0%,#0b1026_55%)]">
+        <div id="top" className="flex h-dvh w-full overflow-hidden bg-[radial-gradient(ellipse_at_top,#2a2113_0%,#07080d_55%)]">
             {sidebarOpen && <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
-            <aside className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-white/10 bg-[#0d1230] p-4 transition-transform lg:static lg:z-auto lg:w-[300px] lg:shrink-0 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} aria-label="Thoth chambers and projects">
+            <aside className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-white/10 bg-[#0c0d13] p-4 transition-transform lg:static lg:z-auto lg:w-[300px] lg:shrink-0 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} aria-label="Thoth chambers and projects">
                 <div className="flex items-center gap-3 px-1 py-2">
                     <ThothMark size={52} className="shrink-0 shadow-[0_0_18px_rgba(231,196,118,0.35)]" />
                     <div>
@@ -1499,7 +1504,7 @@ export default function Page() {
                                     {creationLightOn && settlingCtx && !(busy === 'speak' || busy === 'agent') && <CreationLight context={settlingCtx} settling />}
                                 </div>
                             </div>
-                            <div className="border-t border-white/10 bg-[#0b1026]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
+                            <div className="border-t border-white/10 bg-[#07080d]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
                                 <div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
                                     <button type="button" aria-pressed={agentOn} onClick={() => setAgentOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${agentOn ? 'border-amber-300/70 bg-amber-300/15 text-amber-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🤖 Agent: {agentOn ? 'On — ask Thoth to DO something' : 'Off'}</button>
                                     <button type="button" aria-pressed={searchOn} onClick={() => setSearchOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${searchOn ? 'border-teal-300/70 bg-teal-300/15 text-teal-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🔎 Search the web: {searchOn ? 'On' : 'Off'}</button>

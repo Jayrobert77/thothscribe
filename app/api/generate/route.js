@@ -2,6 +2,9 @@ import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
 import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
+import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
+import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
+import { isIcsText, icsToDayNotes } from '../../../lib/ics.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -480,6 +483,23 @@ async function runWorkersAi(ai, input, promptOverride = null) {
     }
 }
 
+
+// Self-check (8.6): run deterministic quality checks on a live answer;
+// one corrective retry on the same brain when the failure is retryable.
+// Returns {text, selfcheck:{issues, retried}} — citation fixes always applied.
+async function selfChecked(input, firstText, retryFn) {
+    const opts = { mode: input.mode, sourceCount: input.webResults?.length || 0 };
+    let best = checkAnswer(firstText, opts);
+    let retried = false;
+    if (best.retryable && retryFn) {
+        try {
+            const again = await retryFn(correctiveSuffix(best.issues));
+            if (again) { retried = true; best = betterAnswer(best, checkAnswer(again, opts)); }
+        } catch { /* keep first answer */ }
+    }
+    return { text: best.fixedText, selfcheck: { issues: best.issues, retried } };
+}
+
 // Streaming speak replies: our own SSE framing ({type:meta|delta|done})
 // over whatever the brain gives us. Live: Workers AI stream:true frames
 // are parsed and re-emitted token by token. Fallback: finished text
@@ -512,16 +532,19 @@ async function streamSpeak(input, searchMeta, withSources) {
     return sseStream(async (send) => {
         send({ type: 'meta', ...(searchMeta || {}), model: ai ? route.model : null, tier: route.tier });
         let full = '';
+        const reasons = [];
         if (env.GEMINI_API_KEY && route.tier !== 'fast') {
             try {
                 full = await streamGemini(env, buildPrompt(input), route.maxTokens, send);
+                if (!full) reasons.push(emptyReason('gemini'));
                 if (full) {
-                    const text = withSources(full);
-                    if (text !== full) send({ type: 'delta', text: text.slice(full.length) });
-                    send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, ...(searchMeta || {}) });
+                    const checked = checkAnswer(full, { mode: 'speak', sourceCount: input.webResults?.length || 0 });
+                    const text = withSources(checked.fixedText);
+                    if (text.startsWith(full) && text !== full) send({ type: 'delta', text: text.slice(full.length) });
+                    send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, corrected: text !== withSources(full), selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
                     return;
                 }
-            } catch { full = ''; }
+            } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); full = ''; }
         }
         if (ai) {
             try {
@@ -553,19 +576,21 @@ async function streamSpeak(input, searchMeta, withSources) {
                         if (delta) { full += delta; send({ type: 'delta', text: delta }); }
                     }
                 }
-            } catch { full = full || ''; }
+            } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); full = full || ''; }
             if (full.trim()) {
-                const text = withSources(full.trim());
-                if (text !== full.trim()) send({ type: 'delta', text: text.slice(full.trim().length) });
-                send({ type: 'done', text, source: 'workers-ai', model: route.model, tier: route.tier, ...(searchMeta || {}) });
+                const checked = checkAnswer(full.trim(), { mode: 'speak', sourceCount: input.webResults?.length || 0 });
+                const text = withSources(checked.fixedText);
+                if (text.startsWith(full.trim()) && text !== full.trim()) send({ type: 'delta', text: text.slice(full.trim().length) });
+                send({ type: 'done', text, source: 'workers-ai', model: route.model, tier: route.tier, corrected: text !== withSources(full.trim()), selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
                 return;
             }
+            if (!reasons.some((r) => r.provider === 'workers-ai')) reasons.push(emptyReason('workers-ai'));
         }
         // Fallbacks: OpenAI finished text, else demo — chunked live.
         let text = '';
         let source = 'demo';
         if (apiKey) {
-            try { text = await callOpenAi(apiKey, buildPrompt(input), 800); source = 'openai'; } catch { text = ''; }
+            try { text = await callOpenAi(apiKey, buildPrompt(input), 800); source = 'openai'; } catch (err) { reasons.push(classifyBrainError(err, 'openai')); text = ''; }
         }
         if (!text) {
             text = demoGeneration(input);
@@ -577,7 +602,7 @@ async function streamSpeak(input, searchMeta, withSources) {
             send({ type: 'delta', text: chunk });
             await new Promise((r) => setTimeout(r, 18));
         }
-        send({ type: 'done', text, source, ...(searchMeta || {}) });
+        send({ type: 'done', text, source, ...(source === 'demo' ? { warning: fallbackWarning(reasons, 'demo generation'), fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
     });
 }
 
@@ -644,14 +669,15 @@ async function callOpenAi(apiKey, prompt, maxTokens = 900) {
 async function handleAgent(request, input) {
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
-    const fallback = (source, warning) => {
+    const fallback = (source, warning, reasons) => {
         const plan = demoAgentPlan(input.message, { title: input.title }) || {
             reply: 'I can do a lot inside the app — create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export. Tell me the task in those terms and I will get it done. I cannot delete anything or act outside the app yet.',
             actions: []
         };
-        return Response.json({ text: plan.reply, plan, source, ...(warning ? { warning } : {}) });
+        return Response.json({ text: plan.reply, plan, source, ...(warning ? { warning } : {}), ...(reasons?.length ? { fallbackReasons: reasons } : {}) });
     };
-    if (!ai && !apiKey) return fallback('demo-agent');
+    const env0 = await cfEnv();
+    if (!ai && !apiKey && !env0.GEMINI_API_KEY) return fallback('demo-agent', fallbackWarning([], 'the built-in agent'));
     if (liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
@@ -661,21 +687,24 @@ async function handleAgent(request, input) {
             const prompt = buildAgentPrompt(input, invalidText);
             let text = '';
             let source = '';
+            const reasons = [];
             const env = await cfEnv();
             if (env.GEMINI_API_KEY) {
-                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; } catch { /* fall through to free brain */ }
+                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!text && ai) {
-                try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; } catch { /* fall through */ }
+                try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; if (!text) reasons.push(emptyReason('workers-ai')); } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
             }
-            if (!text && apiKey) { text = await callOpenAi(apiKey, prompt); source = 'openai'; }
-            if (!text) return fallback('demo-agent', 'Thoth\'s live brain is resting; used the built-in agent instead.');
+            if (!text && apiKey) {
+                try { text = await callOpenAi(apiKey, prompt); source = 'openai'; } catch (err) { reasons.push(classifyBrainError(err, 'openai')); }
+            }
+            if (!text) return fallback('demo-agent', fallbackWarning(reasons, 'the built-in agent'), reasons);
             const plan = parseAgentPlan(text);
             // Regression guard: a clear imperative task must never return
             // empty actions / a clarifying question. If the brain's plan
             // has no usable actions but the keyword planner understands
             // the task, use the keyword plan instead.
-            if (plan && plan.actions.length) return Response.json({ text: plan.reply, plan, source });
+            if (plan && plan.actions.length) return Response.json({ text: plan.reply, plan, source, ...(reasons.length ? { fallbackReasons: reasons } : {}) });
             const keyword = demoAgentPlan(input.message, { title: input.title });
             if (keyword && keyword.actions.length) return Response.json({ text: keyword.reply, plan: keyword, source: 'keyword-agent' });
             if (plan) return Response.json({ text: plan.reply, plan, source });
@@ -709,16 +738,25 @@ ${input.dayText}
 }
 
 async function handleOrganizeDay(request, input) {
+    // Raw .ics pasted straight in: convert to readable notes first so
+    // neither the brain nor the built-in organizer sees calendar code.
+    // (The import button already converts client-side in local time;
+    // this server pass is UTC and only a safety net.)
+    if (input.dayText && isIcsText(input.dayText)) {
+        const notes = icsToDayNotes(input.dayText, { timeZone: 'UTC' });
+        if (notes) input = { ...input, dayText: notes };
+    }
     if (!input.dayText || input.dayText.length < 20) {
         return Response.json({ error: 'Paste a little more of your emails or calendar notes so Thoth can organize your day.' }, { status: 400 });
     }
-    const fallback = (source, warning) => {
+    const fallback = (source, warning, reasons) => {
         const dayPlan = demoDayPlan(input.dayText);
-        return Response.json({ text: formatDayPlan(dayPlan), dayPlan, source, ...(warning ? { warning } : {}) });
+        return Response.json({ text: formatDayPlan(dayPlan), dayPlan, source, ...(warning ? { warning } : {}), ...(reasons?.length ? { fallbackReasons: reasons } : {}) });
     };
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
-    if (!ai && !apiKey) return fallback('demo-day');
+    const env0 = await cfEnv();
+    if (!ai && !apiKey && !env0.GEMINI_API_KEY) return fallback('demo-day', fallbackWarning([], 'the built-in organizer'));
     if (liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
@@ -728,15 +766,18 @@ async function handleOrganizeDay(request, input) {
             const prompt = buildDayPrompt(input, invalidText);
             let text = '';
             let source = '';
+            const reasons = [];
             const env = await cfEnv();
             if (env.GEMINI_API_KEY) {
-                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; } catch { /* fall through */ }
+                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!text && ai) {
-                try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; } catch { /* fall through */ }
+                try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; if (!text) reasons.push(emptyReason('workers-ai')); } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
             }
-            if (!text && apiKey) { text = await callOpenAi(apiKey, prompt, 1200); source = 'openai'; }
-            if (!text) return fallback('demo-day', 'Thoth\'s live brain is resting; used the built-in organizer instead.');
+            if (!text && apiKey) {
+                try { text = await callOpenAi(apiKey, prompt, 1200); source = 'openai'; } catch (err) { reasons.push(classifyBrainError(err, 'openai')); }
+            }
+            if (!text) return fallback('demo-day', fallbackWarning(reasons, 'the built-in organizer'), reasons);
             const dayPlan = parseDayPlan(text);
             if (dayPlan) return Response.json({ text: formatDayPlan(dayPlan), dayPlan, source });
             invalidText = text;
@@ -835,11 +876,13 @@ export async function POST(request) {
 
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
-    if (!ai && !apiKey) {
+    const envEarly = await cfEnv();
+    if (!ai && !apiKey && !envEarly.GEMINI_API_KEY) {
         const demo = demoGeneration(input);
         return respond({
             text: withSources(input.webUnavailable ? `${demo}\n\n(Web search is unavailable right now, so I cannot check current facts.)` : demo),
-            source: 'demo'
+            source: 'demo',
+            warning: fallbackWarning([], 'demo generation')
         });
     }
 
@@ -850,30 +893,42 @@ export async function POST(request) {
         );
     }
 
-    const env = await cfEnv();
+    const env = envEarly;
+    const reasons = [];
     if (env.GEMINI_API_KEY && pickRoute(input, env).tier !== 'fast') {
         try {
             const text = await callGemini(env, buildPrompt(input), pickRoute(input, env).maxTokens);
-            if (text) return respond({ text: withSources(text), source: 'gemini' });
-        } catch { /* fall through to free brain */ }
+            if (text) {
+                const checked = await selfChecked(input, text, (fix) => callGemini(env, buildPrompt(input) + fix, pickRoute(input, env).maxTokens));
+                return respond({ text: withSources(checked.text), source: 'gemini', selfcheck: checked.selfcheck });
+            }
+            reasons.push(emptyReason('gemini'));
+        } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
     }
     if (ai) {
         try {
             const text = await runWorkersAi(ai, input);
-            if (text) return respond({ text: withSources(text), source: 'workers-ai' });
+            if (text) {
+                const checked = await selfChecked(input, text, (fix) => runWorkersAi(ai, input, buildPrompt(input) + fix));
+                return respond({ text: withSources(checked.text), source: 'workers-ai', selfcheck: checked.selfcheck, ...(reasons.length ? { fallbackReasons: reasons } : {}) });
+            }
+            reasons.push(emptyReason('workers-ai'));
             if (!apiKey) {
                 return respond({
                     text: withSources(demoGeneration(input)),
                     source: 'demo',
-                    warning: 'Thoth\'s live brain returned no text; showing demo generation instead.'
+                    warning: fallbackWarning(reasons, 'demo generation'),
+                    fallbackReasons: reasons
                 });
             }
-        } catch {
+        } catch (err) {
+            reasons.push(classifyBrainError(err, 'workers-ai'));
             if (!apiKey) {
                 return respond({
                     text: withSources(demoGeneration(input)),
                     source: 'demo',
-                    warning: 'Thoth\'s live brain is resting (daily free allowance may be used up); showing demo generation instead.'
+                    warning: fallbackWarning(reasons, 'demo generation'),
+                    fallbackReasons: reasons
                 });
             }
             // fall through to OpenAI below
