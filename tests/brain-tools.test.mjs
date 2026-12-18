@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickRoute, complexityScore, sseDeltaText, chunkText, DEEP_MODEL, FAST_MODEL, BEAST_MODEL } from '../lib/brain.js';
+import { pickRoute, complexityScore, sseDeltaText, chunkText, DEEP_MODEL, FAST_MODEL, BEAST_MODEL, geminiThinkingLevel, geminiGenerationConfig } from '../lib/brain.js';
 import { runTool, calc } from '../lib/tools.js';
 
 test('simple greeting routes fast (saves Neurons)', () => {
@@ -52,4 +52,13 @@ test('tools: percent, tip split, conversion, date math', () => {
     assert.match(runTool('convert 10 miles to km').text, /16\.09344/);
     assert.match(runTool('days between 2026-12-16 and 2026-12-25').text, /9 days/);
     assert.equal(runTool('tell me a story about a river'), null);
+});
+
+test('Gemini speed tune: LOW thinking by default, MEDIUM only for hard reasoning', () => {
+    assert.equal(geminiThinkingLevel('low'), 'LOW');
+    assert.equal(geminiThinkingLevel(), 'LOW');
+    assert.equal(geminiThinkingLevel('medium'), 'MEDIUM');
+    assert.equal(geminiThinkingLevel('low', { THOTH_GEMINI_THINKING: 'high' }), 'HIGH');
+    assert.equal(geminiThinkingLevel('low', { THOTH_GEMINI_THINKING: 'minimal' }), 'LOW'); // unsupported on 3.8 Flash
+    assert.deepEqual(geminiGenerationConfig(800, 'low'), { maxOutputTokens: 800, thinkingConfig: { thinkingLevel: 'LOW' } });
 });

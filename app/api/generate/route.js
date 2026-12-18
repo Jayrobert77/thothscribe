@@ -1,6 +1,6 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
-import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey } from '../../../lib/brain.js';
+import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
 import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
@@ -388,7 +388,7 @@ async function cfEnv() {
 // Primary deep brain when configured; free Workers AI is always the
 // fallback. Cost guard: existing per-IP hourly live limit applies,
 // plus max output tokens per route. Key never leaves the server.
-async function callGemini(env, prompt, maxTokens = 1000) {
+async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low') {
     const key = geminiKey(env);
     if (!key) return '';
     const model = env.GEMINI_MODEL || GEMINI_MODEL;
@@ -398,15 +398,18 @@ async function callGemini(env, prompt, maxTokens = 1000) {
         body: JSON.stringify({
             systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { maxOutputTokens: maxTokens }
-        })
+            generationConfig: geminiGenerationConfig(maxTokens, reasoningEffort, env)
+        }),
+        // Never hang a seeker ~105s again: give up and let the free
+        // Workers AI fallback answer instead.
+        signal: AbortSignal.timeout(60000)
     });
     if (!res.ok) throw new Error(`Gemini ${res.status}`);
     const data = await res.json();
     return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
 }
 
-async function streamGemini(env, prompt, maxTokens, send) {
+async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low') {
     const key = geminiKey(env);
     if (!key) return '';
     const model = env.GEMINI_MODEL || GEMINI_MODEL;
@@ -416,8 +419,9 @@ async function streamGemini(env, prompt, maxTokens, send) {
         body: JSON.stringify({
             systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { maxOutputTokens: maxTokens }
-        })
+            generationConfig: geminiGenerationConfig(maxTokens, reasoningEffort, env)
+        }),
+        signal: AbortSignal.timeout(90000)
     });
     if (!res.ok || !res.body) throw new Error(`Gemini stream ${res.status}`);
     const reader = res.body.getReader();
@@ -535,7 +539,7 @@ async function streamSpeak(input, searchMeta, withSources) {
         const reasons = [];
         if (geminiKey(env) && route.tier !== 'fast') {
             try {
-                full = await streamGemini(env, buildPrompt(input), route.maxTokens, send);
+                full = await streamGemini(env, buildPrompt(input), route.maxTokens, send, route.reasoningEffort);
                 if (!full) reasons.push(emptyReason('gemini'));
                 if (full) {
                     const checked = checkAnswer(full, { mode: 'speak', sourceCount: input.webResults?.length || 0 });
@@ -897,9 +901,10 @@ export async function POST(request) {
     const reasons = [];
     if (geminiKey(env) && pickRoute(input, env).tier !== 'fast') {
         try {
-            const text = await callGemini(env, buildPrompt(input), pickRoute(input, env).maxTokens);
+            const route = pickRoute(input, env);
+            const text = await callGemini(env, buildPrompt(input), route.maxTokens, route.reasoningEffort);
             if (text) {
-                const checked = await selfChecked(input, text, (fix) => callGemini(env, buildPrompt(input) + fix, pickRoute(input, env).maxTokens));
+                const checked = await selfChecked(input, text, (fix) => callGemini(env, buildPrompt(input) + fix, route.maxTokens, route.reasoningEffort));
                 return respond({ text: withSources(checked.text), source: 'gemini', selfcheck: checked.selfcheck });
             }
             reasons.push(emptyReason('gemini'));
