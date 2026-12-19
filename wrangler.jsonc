@@ -28,10 +28,11 @@
         {
             "binding": "SIGNUPS",
             "id": "f347f7bb0a3c494c97da5f0b7974dc57"
-        }
+        },
+        { "binding": "OUTLINE", "id": "f347f7bb0a3c494c97da5f0b7974dc57" }
     ],
     "r2_buckets": [{ "binding": "THOTH_VAULT", "bucket_name": "thoth-vault" }],
-    "vars": { "THOTH_R2_ENABLED": "1" },
+    "vars": { "THOTH_R2_ENABLED": "1", "SEARCH_PROVIDER": "brave" },
     "observability": {
         "enabled": true
     }

@@ -1,0 +1,4 @@
+# Deploy31 outline agent + config aliases (local, not deployed)
+Jay components integrated, worker NOT replaced: MODEL/SEARCH_PROVIDER/SEARCH_API_KEY/OUTLINE aliases (canonical wins, Llama not default - output Neurons ~3x gpt-oss-120b, Gemini primary), autonomous outline SYSTEM_PROMPT, tools web_search/fetch_page(SSRF guard, KV cache 1h)/save_outline_section(KV hashed-email + R2 vault)/get_outline, runAgent max8 outline steps, parallel tools max4, /api/agent SSE status, /api/outline session-gated.
+Tests 136/136 incl mock E2E 13-chapter memoir father preacher North Richmond (local only).
+Deploy: rebuild OpenNext, R2 staging, preserve secret_text+R2, add OUTLINE kv binding same namespace + SEARCH_PROVIDER=brave var in upload metadata, CSS mime. Verify health +config-aliases+outline-agent, /api/outline 401 signed out, then Jay memoir test signed in. Brave key still Jay paste BRAVE_SEARCH_API_KEY in Cloudflare, never chat.
