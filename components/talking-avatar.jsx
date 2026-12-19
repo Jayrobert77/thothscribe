@@ -53,6 +53,65 @@ export function TalkingAvatar({ speaking = false, listening = false, mouthRef, v
 
     const hero = variant === 'hero';
     const stage = variant === 'stage';
+    // Plain black face (Jay, 2026-12-19): front office is just Thoth's
+    // face, plain black like a real-life agent — no ornate video. He
+    // breathes, blinks, sways, and his beak/jaw opens with the REAL
+    // voice level (--mouth from the TTS analyser, same feed as stage).
+    if (variant === 'plain' || variant === 'plain-bar') {
+        const bar = variant === 'plain-bar';
+        return (
+            <div
+                ref={rootRef}
+                data-speaking="false"
+                data-listening={listening ? 'true' : 'false'}
+                data-testid="talking-avatar"
+                data-variant={variant}
+                className={`talking-avatar talking-avatar-plain ${bar ? 'talking-avatar-plain-bar' : ''}`}
+                role="img"
+                aria-label={speaking ? 'Thoth speaking to you — his beak moves with his voice' : listening ? 'Thoth listening to you' : 'Thoth, your living Codex'}
+            >
+                <svg className="thoth-plain-svg" viewBox="0 0 400 520" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                    <defs>
+                        <radialGradient id="thoth-plain-halo" cx="50%" cy="38%" r="55%">
+                            <stop offset="0%" stopColor="#e7c476" stopOpacity="0.16" />
+                            <stop offset="60%" stopColor="#e7c476" stopOpacity="0.04" />
+                            <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+                        </radialGradient>
+                    </defs>
+                    <rect width="400" height="520" fill="url(#thoth-plain-halo)" />
+                    <g className="thoth-plain-body">
+                        <path d="M36 520 C58 432 128 398 200 398 C272 398 342 432 364 520 Z" fill="#030304" stroke="rgba(231,196,118,.35)" strokeWidth="1.5" />
+                        <path d="M118 118 C90 212 90 332 106 414 L152 414 C140 302 142 202 152 128 Z" fill="#050506" stroke="rgba(231,196,118,.3)" strokeWidth="1.5" />
+                        <path d="M282 118 C310 212 310 332 294 414 L248 414 C260 302 258 202 248 128 Z" fill="#050506" stroke="rgba(231,196,118,.3)" strokeWidth="1.5" />
+                        <g className="thoth-plain-head">
+                            <ellipse cx="200" cy="178" rx="84" ry="108" fill="#050506" stroke="rgba(231,196,118,.55)" strokeWidth="2" />
+                            <path d="M132 128 C160 92 240 92 268 128" fill="none" stroke="rgba(231,196,118,.5)" strokeWidth="2" />
+                            <circle cx="200" cy="66" r="11" fill="#0a0a0b" stroke="#e7c476" strokeWidth="2" />
+                            <circle className="thoth-plain-sun" cx="200" cy="66" r="4" fill="#f6d98a" />
+                            <ellipse className="thoth-plain-eye" cx="163" cy="168" rx="14" ry="7.5" fill="#f6d98a" />
+                            <ellipse className="thoth-plain-eye" cx="237" cy="168" rx="14" ry="7.5" fill="#f6d98a" />
+                            <circle cx="163" cy="168" r="3" fill="#050506" />
+                            <circle cx="237" cy="168" r="3" fill="#050506" />
+                            <ellipse className="thoth-plain-mouthglow" cx="200" cy="252" rx="11" ry="26" fill="#f6d98a" />
+                            <path d="M176 188 C187 252 194 312 200 358 C206 312 213 252 224 188 C211 201 189 201 176 188 Z" fill="#0a0a0b" stroke="rgba(231,196,118,.7)" strokeWidth="2" />
+                            <g className="thoth-plain-jaw">
+                                <path d="M185 204 C193 262 197 312 200 342 C203 312 207 262 215 204 C206 214 194 214 185 204 Z" fill="#111113" stroke="rgba(246,217,138,.8)" strokeWidth="1.5" />
+                            </g>
+                        </g>
+                        <path d="M128 428 C168 452 232 452 272 428" fill="none" stroke="rgba(231,196,118,.45)" strokeWidth="2" />
+                        <path d="M112 458 C160 488 240 488 288 458" fill="none" stroke="rgba(231,196,118,.25)" strokeWidth="2" />
+                    </g>
+                </svg>
+                <div className="talking-avatar-ring" aria-hidden="true" />
+                {(speaking || listening) && (
+                    <div className="talking-avatar-status" aria-hidden="true">
+                        <span className="talking-avatar-bars"><i /><i /><i /><i /><i /></span>
+                        <span>{listening && !speaking ? '🎙 Listening…' : '🗣 Thoth is speaking…'}</span>
+                    </div>
+                )}
+            </div>
+        );
+    }
     return (
         <div
             ref={rootRef}

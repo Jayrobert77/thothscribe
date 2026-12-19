@@ -221,3 +221,22 @@
 .thoth-clean-overlay{position:absolute;inset:auto 0 0 0;z-index:4;padding:4rem 1rem 1rem;text-align:center;background:linear-gradient(180deg,transparent,rgba(0,0,0,.85) 55%,#000);pointer-events:none}
 .thoth-clean-overlay h1{font-size:clamp(1.9rem,6vw,3.2rem);color:#fffbeb;text-shadow:0 2px 24px rgba(0,0,0,.9)}
 .thoth-clean-overlay p{margin-top:.35rem;color:#fde68a;font-size:.95rem}
+
+/* Plain black face front office (Jay 2026-12-19): just Thoth, plain
+   black, breathing/blinking, beak driven by --mouth (real voice level) */
+.talking-avatar-plain{width:100%;height:100%;border:0;border-radius:0;background:radial-gradient(ellipse at 50% 38%,#14100a 0%,#000 62%);box-shadow:inset 0 0 calc(40px + var(--mouth)*70px) rgba(231,196,118,calc(.10 + var(--mouth)*.28))}
+.talking-avatar-plain-bar{width:4.5rem;height:4rem;flex-shrink:0;border-radius:.75rem}
+.talking-avatar-plain-bar .talking-avatar-status{display:none}
+.thoth-plain-svg{width:100%;height:100%;display:block}
+.thoth-plain-body{transform-box:view-box;transform-origin:50% 62%;animation:thoth-breathe 4.6s ease-in-out infinite alternate}
+@keyframes thoth-breathe{from{transform:translateY(3px) scale(.995)}to{transform:translateY(-4px) scale(1.006)}}
+.thoth-plain-head{transform-box:view-box;transform-origin:50% 42%;transform:translateY(calc(var(--mouth)*-5px)) rotate(calc(var(--mouth)*.7deg));transition:transform .08s linear}
+.thoth-plain-eye{transform-box:fill-box;transform-origin:center;animation:thoth-blink 5.4s infinite}
+@keyframes thoth-blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.08)}}
+.thoth-plain-sun{opacity:calc(.55 + var(--mouth)*.45)}
+.thoth-plain-jaw{transform-box:view-box;transform-origin:50% 40%;transform:translateY(calc(var(--mouth)*16px))}
+.thoth-plain-mouthglow{transform-box:fill-box;transform-origin:center;opacity:calc(var(--mouth)*.5);transform:scaleY(calc(.25 + var(--mouth)*1.5))}
+.talking-avatar-plain[data-listening="true"] .talking-avatar-ring{animation:thoth-listen-pulse 1.6s ease-in-out infinite}
+@keyframes thoth-listen-pulse{0%,100%{box-shadow:inset 0 0 0 1px rgba(246,217,138,.25),inset 0 0 26px rgba(231,196,118,.12)}50%{box-shadow:inset 0 0 0 2px rgba(246,217,138,.65),inset 0 0 52px rgba(231,196,118,.3)}}
+.talking-avatar-plain .talking-avatar-status{left:50%;bottom:auto;top:1rem;transform:translateX(-50%)}
+@media (prefers-reduced-motion: reduce){.thoth-plain-body,.thoth-plain-eye{animation:none}.thoth-plain-head{transition:none}}

@@ -5,6 +5,7 @@ import { LogoStamp } from '../components/logo-stamp';
 import { ThothMark } from '../components/thoth-mark';
 import { TalkingAvatar } from '../components/talking-avatar.jsx';
 import { VaultPanel } from '../components/vault-panel.jsx';
+import { OwnerOffice } from '../components/owner-office.jsx';
 import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { runJsSandboxed } from '../lib/js-sandbox.js';
@@ -952,6 +953,8 @@ export default function Page() {
     function openTool(toolTab) {
         if (toolTab === 'organize') { setView('organize'); setSidebarOpen(false); return; }
         if (toolTab === 'vault') { setView('vault'); setSidebarOpen(false); return; }
+        if (toolTab === 'office') { setView('office'); setSidebarOpen(false); return; }
+        if (toolTab === 'front') { newConversation(); setSidebarOpen(false); return; }
         if (['meet', 'pricing', 'signup'].includes(toolTab)) { setView(toolTab); setSidebarOpen(false); return; }
         setTab(toolTab);
         setView('studio');
@@ -1633,6 +1636,8 @@ export default function Page() {
                     ))}
                     <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📅 Organize my day</button>
                     <button type="button" onClick={() => openTool('vault')} aria-pressed={view === 'vault'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'vault' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📁 My Vault — my files</button>
+                    <button type="button" onClick={() => openTool('front')} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🏢 Front office — plain Thoth</button>
+                    <button type="button" onClick={() => openTool('office')} aria-pressed={view === 'office'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'office' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🔐 Back office — owner data</button>
                     <button type="button" onClick={() => { setView('meet'); setSidebarOpen(false); }} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🎬 Meet Thoth — videos</button>
                     <button type="button" onClick={() => { setView('pricing'); setSidebarOpen(false); }} aria-pressed={view === 'pricing'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'pricing' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>💎 Plans &amp; pricing</button>
                 </nav>
@@ -1670,7 +1675,7 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : '✍️ Studio'}</p>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
                     <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playClonedGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
@@ -1682,7 +1687,7 @@ export default function Page() {
                                 <div className={cleanStage ? "flex h-full w-full flex-col" : "mx-auto flex w-full max-w-3xl flex-col gap-4"}>
                                     {chat.length === 0 && (
                                         <section className="thoth-clean-stage" aria-label="Thoth — ask him anything">
-                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="stage" />
+                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="plain" />
                                             <button type="button" className="thoth-clean-menu" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰</button>
                                             <div className="thoth-clean-overlay">
                                                 <h1>I am Thoth.</h1>
@@ -1692,7 +1697,7 @@ export default function Page() {
                                     )}
                                     {chat.length > 0 && (speaking || converseOn) && (
                                         <div className="flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-black/40 p-2">
-                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="bar" />
+                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="plain-bar" />
                                             <p className="text-sm text-amber-100">{listening ? '🎙 Thoth is listening…' : speaking ? '🗣 Thoth is speaking…' : '𓂀 Thoth is with you — speak when ready.'}</p>
                                         </div>
                                     )}
@@ -1816,6 +1821,13 @@ export default function Page() {
                     )}
                     {view === 'vault' && (
                         <VaultPanel
+                            account={account}
+                            getToken={() => accountTokenRef.current}
+                            onNeedSignIn={() => setSidebarOpen(true)}
+                        />
+                    )}
+                    {view === 'office' && (
+                        <OwnerOffice
                             account={account}
                             getToken={() => accountTokenRef.current}
                             onNeedSignIn={() => setSidebarOpen(true)}
