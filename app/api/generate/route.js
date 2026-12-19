@@ -8,6 +8,7 @@ import { isIcsText, icsToDayNotes } from '../../../lib/ics.js';
 import { AGENT_PRINCIPLES, SYSTEM_PROMPT } from '../../../lib/persona.js';
 import { keyedSearch, cleanSearchQuery, relevantResults } from '../../../lib/search.js';
 import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
+import { collectWorkersStream, workersResultText } from '../../../lib/streaming.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -419,11 +420,12 @@ async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = ''; let full = '';
+    try {
     for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split('\n\n'); buffer = frames.pop() || '';
+        const frames = buffer.split(/\r?\n\r?\n/); buffer = frames.pop() || '';
         for (const frame of frames) for (const line of frame.split('\n')) {
             if (!line.startsWith('data:')) continue;
             try {
@@ -434,22 +436,16 @@ async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low
         }
     }
     return full.trim();
+    } catch (err) {
+        // Deltas already reached the seeker; carry them so the caller
+        // finishes with the partial instead of appending a second answer.
+        if (err && typeof err === 'object') err.partial = full;
+        throw err;
+    }
     } finally { clearTimeout(overall); if (firstDelta) clearTimeout(firstDelta); }
 }
 
-function workersAiText(result) {
-    if (!result) return '';
-    if (typeof result.response === 'string') return result.response.trim();
-    const choice = result.choices?.[0]?.message?.content;
-    if (typeof choice === 'string') return choice.trim();
-    if (typeof result.output_text === 'string') return result.output_text.trim();
-    const parts = (result.output || [])
-        .filter((o) => o?.type === 'message' || o?.content)
-        .flatMap((o) => (Array.isArray(o.content) ? o.content : []))
-        .map((c) => c?.text || '')
-        .filter(Boolean);
-    return parts.join('\n').trim();
-}
+function workersAiText(result) { return workersResultText(result); }
 
 function aiParams(input, promptOverride, route) {
     const params = {
@@ -541,39 +537,48 @@ async function streamSpeak(input, searchMeta, withSources) {
                     send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, corrected: text !== withSources(full), selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
                     return;
                 }
-            } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); full = ''; }
+            } catch (err) {
+                reasons.push(classifyBrainError(err, 'gemini'));
+                full = String(err?.partial || '').trim();
+                if (full) {
+                    // Partial Gemini answer already streamed to the seeker:
+                    // finish with it rather than appending a second answer.
+                    const text = withSources(full);
+                    if (text.startsWith(full) && text !== full) send({ type: 'delta', text: text.slice(full.length) });
+                    send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, partial: true, fallbackReasons: reasons, ...(searchMeta || {}) });
+                    return;
+                }
+            }
         }
         if (ai) {
+            // Workers AI streaming via lib/streaming.js (unit-tested).
+            // The old inline loop referenced an undefined `firstDelta`,
+            // so every real delta threw and chat fell back to demo.
+            let partialSent = '';
             try {
                 const params = { ...aiParams(input, null, route), stream: true };
                 let raw;
                 try { raw = await ai.run(route.model, params); }
                 catch { delete params.reasoning_effort; raw = await ai.run(route.model, params); }
-                const reader = raw.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                for (;;) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    buffer += decoder.decode(value, { stream: true });
-                    const frames = buffer.split('\n\n');
-                    buffer = frames.pop() || '';
-                    for (const frame of frames) {
-                        for (const line of frame.split('\n')) {
-                            if (!line.startsWith('data:')) continue;
-                            const delta = sseDeltaText(line.slice(5).trim());
-                            if (delta) { if (firstDelta) { clearTimeout(firstDelta); firstDelta = null; } full += delta; send({ type: 'delta', text: delta }); }
-                        }
-                    }
+                full = await collectWorkersStream(raw, send);
+                if (full && raw && typeof raw.getReader !== 'function') {
+                    // Model ignored stream:true and returned finished text.
+                    for (const chunk of chunkText(full)) send({ type: 'delta', text: chunk });
                 }
-                if (buffer) {
-                    for (const line of buffer.split('\n')) {
-                        if (!line.startsWith('data:')) continue;
-                        const delta = sseDeltaText(line.slice(5).trim());
-                        if (delta) { if (firstDelta) { clearTimeout(firstDelta); firstDelta = null; } full += delta; send({ type: 'delta', text: delta }); }
-                    }
-                }
-            } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); full = full || ''; }
+            } catch (err) {
+                reasons.push(classifyBrainError(err, 'workers-ai'));
+                partialSent = String(err?.partial || '').trim();
+                full = partialSent;
+            }
+            if (!full.trim()) {
+                // Same working model path as non-streamed calls: if the
+                // stream produced nothing, run the identical Workers AI
+                // request without stream:true before giving up to demo.
+                try {
+                    full = await runWorkersAi(ai, input);
+                    if (full.trim()) for (const chunk of chunkText(full.trim())) send({ type: 'delta', text: chunk });
+                } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); full = ''; }
+            }
             if (full.trim()) {
                 const checked = checkAnswer(full.trim(), { mode: 'speak', sourceCount: input.webResults?.length || 0 });
                 const text = withSources(checked.fixedText);

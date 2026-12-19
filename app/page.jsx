@@ -6,6 +6,7 @@ import { ThothMark } from '../components/thoth-mark';
 import { TalkingAvatar } from '../components/talking-avatar.jsx';
 import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
+import { runJsSandboxed } from '../lib/js-sandbox.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
 
@@ -1178,12 +1179,12 @@ export default function Page() {
         setChatInput('');
         const jsRun = message.match(/^run js:\s*([\s\S]+)$/i);
         if (jsRun) {
-            const logs = [];
             try {
-                const fn = new Function('console', `"use strict"; return (async () => { ${jsRun[1]} })()`);
-                const result = await Promise.race([fn({ log: (...a) => logs.push(a.map(String).join(' ')) }), new Promise((_, rej) => setTimeout(() => rej(new Error('timed out after 3s')), 3000))]);
-                const out = [...logs, ...(result !== undefined ? [`=> ${typeof result === 'object' ? JSON.stringify(result) : String(result)}`] : [])].join('\n') || '(ran with no output)';
-                const reply = `⚡ Ran in your browser:\n\`\`\`\n${out}\n\`\`\``;
+                // Isolated blob Worker (lib/js-sandbox.js): no DOM, no
+                // localStorage/session token, no network entry points.
+                const { logs, result } = await runJsSandboxed(jsRun[1]);
+                const out = [...logs, ...(result !== null && result !== undefined ? [`=> ${result}`] : [])].join('\n') || '(ran with no output)';
+                const reply = `⚡ Ran in a sandboxed worker (no access to your account or storage):\n\`\`\`\n${out}\n\`\`\``;
                 setChat((prev) => [...prev, { role: 'thoth', text: reply }]);
                 return reply;
             } catch (err) {
