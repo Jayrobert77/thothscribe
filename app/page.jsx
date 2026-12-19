@@ -1552,12 +1552,13 @@ export default function Page() {
         return undefined;
     }, [creationBusy]);
     const liveCreationCtx = creationBusy ? creationContext() : null;
+    const cleanStage = view === 'chat' && chat.length === 0;
     if (liveCreationCtx) lastCreationCtxRef.current = liveCreationCtx;
 
     return (
         <div id="top" className="flex h-dvh w-full overflow-hidden bg-[radial-gradient(ellipse_at_top,#2a2113_0%,#07080d_55%)]">
-            {sidebarOpen && <button type="button" aria-label="Close menu" className="fixed inset-0 z-30 bg-black/60 lg:hidden" onClick={() => setSidebarOpen(false)} />}
-            <aside className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-white/10 bg-[#0c0d13] p-4 transition-transform lg:static lg:z-auto lg:w-[300px] lg:shrink-0 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} aria-label="Thoth chambers and projects">
+            {sidebarOpen && <button type="button" aria-label="Close menu" className={`fixed inset-0 z-30 bg-black/60 ${cleanStage ? '' : 'lg:hidden'}`} onClick={() => setSidebarOpen(false)} />}
+            <aside className={`fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col overflow-y-auto border-r border-white/10 bg-[#0c0d13] p-4 transition-transform ${cleanStage ? '' : 'lg:static lg:z-auto lg:w-[300px] lg:shrink-0 lg:translate-x-0'} ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`} aria-label="Thoth chambers and projects">
                 <div className="flex items-center gap-3 px-1 py-2">
                     <ThothMark size={52} className="shrink-0 shadow-[0_0_18px_rgba(231,196,118,0.35)]" />
                     <div>
@@ -1667,60 +1668,27 @@ export default function Page() {
                 <p className="mt-auto pt-6 text-xs text-stone-500">Projects autosave in this browser and sync to your account when signed in. Thoth live brain is on.</p>
             </aside>
             <main className="flex min-w-0 flex-1 flex-col">
-                <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
+                {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
                     <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : '✍️ Studio'}</p>
                     <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playClonedGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
                     <button type="button" data-no-auto-greet className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Speaking… tap to stop" : "⏹ End") : "🗣 Talk"}</button>
-                </header>
+                </header>)}
                     {view === 'chat' && (
                         <>
-                            <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8" aria-live="polite">
-                                <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+                            <div className={cleanStage ? "relative flex-1 overflow-hidden bg-black" : "flex-1 overflow-y-auto px-4 py-6 sm:px-8"} aria-live="polite">
+                                <div className={cleanStage ? "flex h-full w-full flex-col" : "mx-auto flex w-full max-w-3xl flex-col gap-4"}>
                                     {chat.length === 0 && (
-                                        <div className="flex flex-col items-center text-center">
-                                            <section className="thoth-stage -mx-4 -mt-6 w-[calc(100%+2rem)] max-w-none sm:-mx-8 sm:w-[calc(100%+4rem)]" aria-label="Thoth — ask him anything">
-                                                <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="stage" />
-                                                <div className="thoth-stage-overlay">
-                                                    <p className="text-[11px] uppercase tracking-[0.3em] text-amber-200/90">THOTH AI · Your Living Codex Awaits</p>
-                                                    <h1 className="mt-1 !text-3xl text-amber-50 sm:!text-5xl">I am Thoth. Ask me anything.</h1>
-                                                    <p className="mx-auto mt-1 max-w-xl text-sm text-stone-200">{greetingText()}</p>
-                                                    <div className="mt-3 flex flex-col items-center gap-2" aria-label="Talk to Thoth">
-                                                        <button type="button" data-no-auto-greet data-testid="big-talk" className="btn btn-gold w-full max-w-md !min-h-[68px] !rounded-full !px-6 !py-4 text-xl font-bold shadow-[0_0_32px_rgba(231,196,118,0.45)]" onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? '🎙 Listening… tap to stop' : speaking ? '🗣 Thoth is speaking…' : '⏹ End conversation') : '🎙 Talk to Thoth'}</button>
-                                                        <p className="max-w-md text-sm text-amber-100" role="status" aria-live="polite">{voiceNotice || (listening ? '🎙 Thoth is listening — speak now.' : speaking ? '🗣 Thoth is speaking…' : greetingState === 'blocked' ? '👆 Tap anywhere and Thoth will greet you out loud.' : greetingState === 'done' ? 'Just talk — or type below. Thoth answers out loud.' : 'Thoth will greet you out loud — tap anywhere if you do not hear him.')}</p>
-                                                        <div className="flex flex-wrap justify-center gap-2">
-                                                        <button type="button" className="btn btn-ghost !rounded-full !px-5 !py-2.5 text-base backdrop-blur" onClick={() => document.getElementById('chat-input')?.focus()}>⌨️ Ask anything</button>
-                                                        <button type="button" className="btn btn-ghost !rounded-full backdrop-blur" onClick={() => sendChat(null, `Continue my project ${project?.title || ""} — where did we leave off and what is next?`)}>▶ Continue my project</button>
-                                                        <button type="button" className="btn btn-ghost !rounded-full backdrop-blur" onClick={() => openTool('organize')}>📅 Plan my day</button>
-                                                        </div>
-                                                    </div>
-                                                    <p className="mx-auto mt-3 w-fit rounded-full border border-amber-300/40 bg-black/60 px-4 py-1.5 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
-                                                </div>
-                                            </section>
-                                            <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your business, your personal goals, your code and design, sacred geometry, or the deep questions underneath them all. Ask for advice, or give me a task and I will get it done. Pick a chamber in the menu, or just ask.</p>
-                                            {!registered && <button type="button" className="btn btn-gold mt-5" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up with email &amp; phone</button>}
-                                            <div className="mt-6 flex flex-wrap justify-center gap-2" aria-label="Starter questions">
-                                                {activeChamber.starters.map((q) => (
-                                                    <button key={q} type="button" className="btn btn-ghost !rounded-full text-left" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
-                                                ))}
+                                        <section className="thoth-clean-stage" aria-label="Thoth — ask him anything">
+                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="stage" />
+                                            <button type="button" className="thoth-clean-menu" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰</button>
+                                            <div className="thoth-clean-overlay">
+                                                <h1>I am Thoth.</h1>
+                                                <p role="status" aria-live="polite">{voiceNotice || (listening ? '🎙 Thoth is listening — speak now.' : speaking ? '🗣 Thoth is speaking…' : greetingState === 'blocked' ? '👆 Tap anywhere and Thoth will greet you out loud.' : 'Ask me anything — type below, or tap Talk.')}</p>
                                             </div>
-                                            <p className="mt-8 text-sm font-semibold uppercase tracking-[0.2em] text-teal-200/90">🤖 Agent — ask Thoth to DO something</p>
-                                            <video src="/videos/thoth-agent.mp4" poster="/images/poster-thoth-agent.jpg" controls playsInline preload="none" className="mt-4 aspect-square w-full max-w-[320px] rounded-3xl border border-teal-300/30 bg-black object-cover shadow-2xl" aria-label="Thoth the working agent — meditating, rising, and presenting his work" />
-                                            <p className="mt-2 max-w-xl text-sm text-stone-400">Thoth can create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export — right here in the app. He never deletes or acts outside the app.</p>
-                                            <p className="mt-8 text-sm font-semibold uppercase tracking-[0.2em] text-amber-200/90">💼 Everyday business &amp; personal life</p>
-                                            <div className="mt-3 flex flex-wrap justify-center gap-2" aria-label="Business and personal starter questions">
-                                                {['Help me plan my business week', 'Draft a message to a difficult customer', 'Organize my personal goals', 'How do I price my work without undercharging?', 'Help me build a morning routine that sticks'].map((q) => (
-                                                    <button key={q} type="button" className="btn btn-ghost !rounded-full text-left" disabled={!!busy} onClick={() => sendChat(null, q)}>{q}</button>
-                                                ))}
-                                            </div>
-                                            <div className="mt-4 flex flex-wrap justify-center gap-2" aria-label="Agent starter tasks">
-                                                {AGENT_CHIPS.map((q) => (
-                                                    <button key={q} type="button" className="btn !rounded-full border border-teal-300/50 bg-teal-300/10 text-left text-teal-50" disabled={!!busy} onClick={() => (q.startsWith('📅') ? openTool('organize') : sendChat(null, q))}>{q}</button>
-                                                ))}
-                                            </div>
-                                        </div>
+                                        </section>
                                     )}
                                     {chat.length > 0 && (speaking || converseOn) && (
                                         <div className="flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-black/40 p-2">
@@ -1796,20 +1764,20 @@ export default function Page() {
                                 </div>
                             </div>
                             <div className="border-t border-white/10 bg-[#07080d]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
-                                <div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
+                                {!cleanStage && (<div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
                                     <button type="button" aria-pressed={agentOn} onClick={() => setAgentOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${agentOn ? 'border-amber-300/70 bg-amber-300/15 text-amber-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🤖 Agent: {agentOn ? 'On — ask Thoth to DO something' : 'Off'}</button>
                                     <button type="button" aria-pressed={searchOn} onClick={() => setSearchOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${searchOn ? 'border-teal-300/70 bg-teal-300/15 text-teal-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🔎 Search the web: {searchOn ? 'On' : 'Off'}</button>
-                                </div>
+                                </div>)}
                                 <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
                                     <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
-                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={agentOn ? "Give Thoth a task…" : "Ask Thoth…"} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
+                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={cleanStage ? "Ask Thoth anything…" : agentOn ? "Give Thoth a task…" : "Ask Thoth…"} autoFocus={cleanStage} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
                                     <button type="button" data-no-auto-greet className="btn btn-gold shrink-0 !min-h-[52px] !rounded-full !px-5 text-base font-bold" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
                                     <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
                                 </form>
-                                <p className="mx-auto mt-2 w-full max-w-3xl text-center text-xs text-stone-500">
+                                {!cleanStage && (<p className="mx-auto mt-2 w-full max-w-3xl text-center text-xs text-stone-500">
                                     Tap the gold Talk button and speak, or type. Thoth answers out loud. · Free plan: {Math.min(usage.count, FREE_DAILY_LIMIT)} of {FREE_DAILY_LIMIT} messages today
                                     {usage.count >= FREE_DAILY_LIMIT ? <> — demo replies keep flowing for now; <button type="button" className="font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => setView('pricing')}>see Scribe for unlimited</button></> : null}
-                                </p>
+                                </p>)}
                             </div>
                         </>
                     )}
