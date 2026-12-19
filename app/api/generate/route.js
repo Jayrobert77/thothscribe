@@ -686,7 +686,7 @@ async function handleAgent(request, input) {
             let source = '';
             const reasons = [];
             const env = await cfEnv();
-            if (geminiKey(env)) {
+            if (geminiKey(env) && !ai) {
                 try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!text && ai) {
@@ -765,7 +765,7 @@ async function handleOrganizeDay(request, input) {
             let source = '';
             const reasons = [];
             const env = await cfEnv();
-            if (geminiKey(env)) {
+            if (geminiKey(env) && !ai) {
                 try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!text && ai) {
