@@ -1,6 +1,6 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
-import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig, geminiFirst, GEMINI_DEADLINE_MS, GEMINI_STREAM_FIRST_DELTA_MS, GEMINI_STREAM_DEADLINE_MS } from '../../../lib/brain.js';
+import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig, geminiFirst, geminiDeadlineMs, noteGeminiFailure, GEMINI_STREAM_FIRST_DELTA_MS, GEMINI_STREAM_DEADLINE_MS } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
 import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
@@ -9,6 +9,7 @@ import { AGENT_PRINCIPLES, SYSTEM_PROMPT } from '../../../lib/persona.js';
 import { keyedSearch, cleanSearchQuery, relevantResults } from '../../../lib/search.js';
 import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
 import { collectWorkersStream, workersResultText } from '../../../lib/streaming.js';
+import { instructionRules, isTechnical, referencesProject } from '../../../lib/prompt.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -102,7 +103,14 @@ function buildPrompt(input) {
         const projectLine = input.projectSummary
             ? ` Project state: ${input.projectSummary}.`
             : '';
-        return `You are Thoth in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. Working principles: ${AGENT_PRINCIPLES} Answer FIRST in one direct sentence, then support it — no preamble, no restating the question. Default under 160 words; use short numbered steps when the seeker must act, bullets only when listing. Go deeper only when asked or when the question truly needs it. You help with writing, coding, design/promotion, deep study (sacred geometry, mathematics, invention — label fact/tradition/speculation), everyday business (marketing, pricing, money basics, operations, customer messages, week planning), and personal life (routines, decisions, relationship communication, general health habits — general information only, never diagnosis; refer medical/legal/serious financial matters to a professional). Be specific to THIS seeker and project, not generic. When advice could become work, offer once to do it in the app (organize their day, draft it, build the plan). You have no live email/calendar access: for day organizing, invite them to paste into Organize my day (connecting their own email with permission is coming). Ask a clarifying question only when the answer truly depends on it; otherwise decide and state your assumption. NEVER answer a direct question with only a clarifying question. If asked who you are or what you can do, answer directly: you are Thoth, a polymath AI agent for writing, coding, design/promotion, sacred geometry/mathematics/invention, business and personal counsel, with chambers, a working agent, voice, web search, and a day organizer. Codex entries below are authoritative facts about this project: use them exactly and never invent different facts about named characters/places; if the Codex does not say, say so. For creative pieces (poem, haiku, scene) give the piece itself without meta commentary or a next-step offer. End with one clear next step only when useful for advice/tasks. Today's date is ${new Date().toISOString().slice(0,10)}; treat web results older than that context honestly and never present stale results as latest.${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}${webText}${memoryBlock}\n\nSeeker says: ${input.message}`;
+        // Critique fix: Codex/project context steered technical answers
+        // into manuscript metaphors. Inject it only when the seeker is
+        // actually talking about their project/work.
+        const projectRelevant = referencesProject(input.message) || (!isTechnical(input.message) && input.chamber && input.chamber !== 'speak');
+        const contextBlock = projectRelevant
+            ? `${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}`
+            : seekerLine;
+        return `You are Thoth (${chamber.name}: ${chamber.role}). Warm and plain-spoken; persona stays subtle unless the seeker is in a creative chamber or asks for creative work. Working principles: ${AGENT_PRINCIPLES} ${instructionRules(input.message)} Default under 160 words and answer first, unless the seeker's limit is tighter or they asked for depth. You help with writing, coding, design/promotion, deep study (label fact/tradition/speculation), everyday business, and personal life (general information only for health; refer medical/legal/serious financial matters to a professional). You have no live email/calendar access yet; day organizing is paste-in. Ask a clarifying question only when the answer truly depends on it; never answer a direct question with only a question. If asked who you are, answer directly and briefly. Codex entries, when provided below, are authoritative for this project only — never use them to define outside/technical terms. For creative pieces give the piece itself without meta commentary. Today's date is ${new Date().toISOString().slice(0,10)}; never present stale web results as latest.${contextBlock}${webText}${memoryBlock}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -377,7 +385,7 @@ async function cfEnv() {
 // Primary deep brain when configured; free Workers AI is always the
 // fallback. Cost guard: existing per-IP hourly live limit applies,
 // plus max output tokens per route. Key never leaves the server.
-async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low') {
+async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low', deadlineMs = 12000) {
     const key = geminiKey(env);
     if (!key) return '';
     const model = env.GEMINI_MODEL || GEMINI_MODEL;
@@ -391,7 +399,7 @@ async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low'
         }),
         // Short deadline: a slow Gemini hands off to the free fallback
         // in seconds instead of hanging a seeker for a minute.
-        signal: AbortSignal.timeout(GEMINI_DEADLINE_MS)
+        signal: AbortSignal.timeout(deadlineMs)
     });
     if (!res.ok) throw new Error(`Gemini ${res.status}`);
     const data = await res.json();
@@ -481,7 +489,7 @@ async function runWorkersAi(ai, input, promptOverride = null) {
 // one corrective retry on the same brain when the failure is retryable.
 // Returns {text, selfcheck:{issues, retried}} — citation fixes always applied.
 async function selfChecked(input, firstText, retryFn) {
-    const opts = { mode: input.mode, sourceCount: input.webResults?.length || 0 };
+    const opts = { mode: input.mode, sourceCount: input.webResults?.length || 0, message: input.message || '' };
     let best = checkAnswer(firstText, opts);
     let retried = false;
     if (best.retryable && retryFn) {
@@ -531,14 +539,14 @@ async function streamSpeak(input, searchMeta, withSources) {
                 full = await streamGemini(env, buildPrompt(input), route.maxTokens, send, route.reasoningEffort);
                 if (!full) reasons.push(emptyReason('gemini'));
                 if (full) {
-                    const checked = checkAnswer(full, { mode: 'speak', sourceCount: input.webResults?.length || 0 });
+                    const checked = checkAnswer(full, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
                     const text = withSources(checked.fixedText);
                     if (text.startsWith(full) && text !== full) send({ type: 'delta', text: text.slice(full.length) });
                     send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, corrected: text !== withSources(full), selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
                     return;
                 }
             } catch (err) {
-                reasons.push(classifyBrainError(err, 'gemini'));
+                { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); }
                 full = String(err?.partial || '').trim();
                 if (full) {
                     // Partial Gemini answer already streamed to the seeker:
@@ -580,7 +588,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                 } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); full = ''; }
             }
             if (full.trim()) {
-                const checked = checkAnswer(full.trim(), { mode: 'speak', sourceCount: input.webResults?.length || 0 });
+                const checked = checkAnswer(full.trim(), { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
                 const text = withSources(checked.fixedText);
                 if (text.startsWith(full.trim()) && text !== full.trim()) send({ type: 'delta', text: text.slice(full.trim().length) });
                 send({ type: 'done', text, source: 'workers-ai', model: route.model, tier: route.tier, corrected: text !== withSources(full.trim()), selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
@@ -692,7 +700,7 @@ async function handleAgent(request, input) {
             const reasons = [];
             const env = await cfEnv();
             if (geminiKey(env) && !ai) {
-                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
+                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
             }
             if (!text && ai) {
                 try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; if (!text) reasons.push(emptyReason('workers-ai')); } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
@@ -771,7 +779,7 @@ async function handleOrganizeDay(request, input) {
             const reasons = [];
             const env = await cfEnv();
             if (geminiKey(env) && !ai) {
-                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
+                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
             }
             if (!text && ai) {
                 try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; if (!text) reasons.push(emptyReason('workers-ai')); } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
@@ -904,7 +912,7 @@ export async function POST(request) {
                 return respond({ text: withSources(checked.text), source: 'gemini', selfcheck: checked.selfcheck });
             }
             reasons.push(emptyReason('gemini'));
-        } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
+        } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
     }
     if (ai) {
         try {
