@@ -7,6 +7,7 @@
 // Without the AI binding (local dev) returns 503 so the client falls back
 // to browser speechSynthesis.
 
+import { getCachedVoice, putCachedVoice, vaultStatus } from '../../../lib/vault.js';
 const MAX_CHARS = 500;
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map();
@@ -26,13 +27,11 @@ function rateLimitExceeded(request) {
     return false;
 }
 
-async function aiBinding() {
+async function cfEnv() {
     try {
         const { getCloudflareContext } = await import('@opennextjs/cloudflare');
-        return getCloudflareContext()?.env?.AI || null;
-    } catch {
-        return null;
-    }
+        return getCloudflareContext()?.env || {};
+    } catch { return {}; }
 }
 
 function cleanForSpeech(text) {
@@ -56,7 +55,7 @@ export async function POST(request) {
     const text = cleanForSpeech(body?.text);
     if (!text) return Response.json({ error: 'text is required.' }, { status: 400 });
 
-    const ai = await aiBinding();
+    const env = await cfEnv(); const ai = env.AI || null;
     if (!ai) {
         return Response.json(
             { error: "Thoth's server voice is unavailable here; use the browser voice.", fallback: 'browser' },
@@ -69,24 +68,26 @@ export async function POST(request) {
 
     const model = process.env.THOTH_VOICE_MODEL || '@cf/deepgram/aura-1';
     const speaker = process.env.THOTH_VOICE_SPEAKER || 'zeus';
+    const vault = vaultStatus(env).ready ? env.THOTH_VAULT : null;
+    const cacheParts = { text, model, speaker };
+    if (vault) { try { const hit = await getCachedVoice(vault, 'voice-cache@thoth.local', cacheParts); if (hit) return new Response(hit.body, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'hit' } }); } catch {} }
     try {
         const result = await ai.run(
             model,
             { text, speaker, encoding: 'mp3' },
             { returnRawResponse: true }
         );
+        let audio;
         if (result instanceof Response) {
             if (!result.ok) throw new Error(`TTS ${result.status}`);
-            return new Response(result.body, {
-                headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' }
-            });
+            audio = await result.arrayBuffer();
+        } else {
+            const bodyOut = result instanceof ReadableStream || result instanceof ArrayBuffer ? result : result?.body;
+            if (!bodyOut) throw new Error('TTS returned no audio');
+            audio = bodyOut instanceof ArrayBuffer ? bodyOut : await new Response(bodyOut).arrayBuffer();
         }
-        // Some binding versions return a stream / buffer directly.
-        const bodyOut = result instanceof ReadableStream || result instanceof ArrayBuffer ? result : result?.body;
-        if (!bodyOut) throw new Error('TTS returned no audio');
-        return new Response(bodyOut, {
-            headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' }
-        });
+        if (vault && audio.byteLength) { try { await putCachedVoice(vault, 'voice-cache@thoth.local', cacheParts, audio); } catch {} }
+        return new Response(audio, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'miss' } });
     } catch {
         return Response.json(
             { error: "Thoth's server voice is resting; use the browser voice.", fallback: 'browser' },

@@ -27,9 +27,11 @@
     "kv_namespaces": [
         {
             "binding": "SIGNUPS",
-            "id": "REPLACE_WITH_SIGNUPS_KV_NAMESPACE_ID"
+            "id": "f347f7bb0a3c494c97da5f0b7974dc57"
         }
     ],
+    "r2_buckets": [{ "binding": "THOTH_VAULT", "bucket_name": "thoth-vault" }],
+    "vars": { "THOTH_R2_ENABLED": "1" },
     "observability": {
         "enabled": true
     }
