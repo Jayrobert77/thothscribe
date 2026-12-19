@@ -10,6 +10,10 @@ import { keyedSearch, cleanSearchQuery, relevantResults, rankResults, needsWebSe
 import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
 import { collectWorkersStream, workersResultText } from '../../../lib/streaming.js';
 import { instructionRules, isTechnical, referencesProject } from '../../../lib/prompt.js';
+import { runToolLoop, buildToolLoopPrompt, fallbackDecision, detectToolTask, MAX_TOOL_STEPS } from '../../../lib/tool-loop.js';
+import { sessionEmail } from '../../../lib/account.js';
+import { vaultStatus, listFiles, getFile, putVersionedExport } from '../../../lib/vault.js';
+import { calc } from '../../../lib/tools.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -29,7 +33,7 @@ const CHAMBERS = {
     herald: { name: 'The Herald', role: 'graphic design and promotion: covers, pitches, presenting the work to the world', demo: 'In the Herald chamber we present the work to the world: covers, pitches, and promotion. Tell me what you are releasing and who it is for, and I will help you say it in one unforgettable sentence.' }
 };
 
-const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak', 'agent', 'organize_day']);
+const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak', 'agent', 'tool_agent', 'organize_day']);
 const MAX = 4000;
 
 // Cost guard: when a live OPENAI_API_KEY is set, this public endpoint spends
@@ -662,7 +666,183 @@ async function callOpenAi(apiKey, prompt, maxTokens = 900) {
     return data?.choices?.[0]?.message?.content?.trim() || '';
 }
 
+// --- Multi-step tool loop -------------------------------------------------
+// Real agent loop (lib/tool-loop.js): decide one step, execute an
+// allowlisted server tool (web search, calculator, the seeker's own
+// R2 vault, self-check), feed the observation back, re-plan. Final
+// step may carry the usual allowlisted in-app actions for the client.
+// Vault tools require the seeker's session (Bearer token, same as
+// /api/files) and only ever touch their own hashed prefix; writes are
+// new versioned exports — nothing is overwritten or deleted. When no
+// live brain is available the deterministic fallbackDecision drives
+// the same loop, so search/calc/vault work still gets done honestly.
+
+async function handleToolAgent(request, input) {
+    if (liveRateLimitExceeded(request)) {
+        return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
+    }
+    const env = await cfEnv();
+    const ai = await workersAiBinding();
+    const apiKey = process.env.OPENAI_API_KEY;
+    const sources = [];
+    const seenSourceUrls = new Set();
+    let searchBackend = null;
+    const reasons = [];
+    let brainSource = '';
+
+    const auth = request.headers.get('authorization') || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    let vaultEmail = null;
+    let vaultGateChecked = false;
+    async function vaultGate() {
+        if (!vaultGateChecked) {
+            vaultGateChecked = true;
+            if (vaultStatus(env).ready && env.SIGNUPS && token) {
+                vaultEmail = await sessionEmail(env.SIGNUPS, token, Date.now());
+            }
+        }
+        if (!vaultStatus(env).ready) return { error: 'The vault is not switched on yet — nothing was saved or read.' };
+        if (!vaultEmail) return { error: 'Vault tools need the seeker signed in. Ask them to sign in (Join Thoth / account) and retry; do not claim any file was read or saved.' };
+        return { email: vaultEmail, bucket: env.THOTH_VAULT };
+    }
+
+    async function execute(tool, args) {
+        if (tool === 'web_search') {
+            const { results, backend } = await webSearch(args.query, env);
+            searchBackend = backend;
+            for (const r of results) {
+                if (!seenSourceUrls.has(r.url)) { seenSourceUrls.add(r.url); sources.push(r); }
+            }
+            if (!results.length) return { ok: false, text: 'Web search unavailable or no relevant results. Say so plainly; do not invent current facts.' };
+            return { ok: true, text: `Search backend: ${backend}. Sources:\n${sourcesBlock(results)}` };
+        }
+        if (tool === 'calculator') {
+            const exact = runTool(args.expression) || runTool(`calculate ${args.expression}`);
+            if (exact) return { ok: true, text: exact.text };
+            const value = calc(args.expression.replace(/[$,]/g, ''));
+            if (value !== null) return { ok: true, text: `${args.expression} = ${value}.` };
+            return { ok: false, text: `Could not calculate "${args.expression}" exactly. Rephrase as a plain expression like 123*456+789 or 20% of 85.` };
+        }
+        if (tool === 'vault_list') {
+            const gate = await vaultGate();
+            if (gate.error) return { ok: false, text: gate.error };
+            const r = await listFiles(gate.bucket, gate.email, { limit: 50 });
+            const files = r.json.files || [];
+            if (!files.length) return { ok: true, text: 'Vault is empty — no files saved yet.' };
+            return { ok: true, text: `Vault files (${files.length}):\n${files.map((f) => `- ${f.name} (${f.kind}, ${f.size} bytes) key=${f.key}`).join('\n')}` };
+        }
+        if (tool === 'vault_read') {
+            const gate = await vaultGate();
+            if (gate.error) return { ok: false, text: gate.error };
+            let key = args.key || '';
+            if (!key) {
+                const r = await listFiles(gate.bucket, gate.email, { limit: 100 });
+                const files = r.json.files || [];
+                const wanted = String(args.name || '').toLowerCase();
+                const match = files.find((f) => f.name.toLowerCase() === wanted)
+                    || files.find((f) => f.name.toLowerCase().includes(wanted));
+                if (!match) return { ok: false, text: `No vault file matching "${args.name}". Files present: ${files.map((f) => f.name).join(', ') || '(none)'}.` };
+                key = match.key;
+            }
+            if (!/\.(md|txt|csv|json|ics)$/i.test(key)) {
+                return { ok: false, text: 'That vault file is not a readable text file (md/txt/csv/json/ics only). It can still be downloaded from My Vault.' };
+            }
+            const r = await getFile(gate.bucket, gate.email, key);
+            if (!r.object) return { ok: false, text: 'File not found in your vault.' };
+            const text = typeof r.object.text === 'function'
+                ? await r.object.text()
+                : new TextDecoder().decode(await r.object.arrayBuffer());
+            return { ok: true, text: `File "${r.file.name}":\n${String(text).slice(0, 8000)}` };
+        }
+        if (tool === 'vault_write') {
+            const gate = await vaultGate();
+            if (gate.error) return { ok: false, text: gate.error };
+            const r = await putVersionedExport(gate.bucket, gate.email, { name: args.name, content: args.content });
+            if (!r.json.ok) return { ok: false, text: r.json.error || 'Vault save failed.' };
+            return { ok: true, text: `Saved "${r.json.file.name}" to the vault as a new version (${r.json.file.size} bytes, version ${r.json.file.version}).` };
+        }
+        if (tool === 'self_check') {
+            const checked = checkAnswer(args.text, { mode: 'speak', sourceCount: sources.length, message: input.message });
+            return {
+                ok: checked.ok,
+                text: checked.ok
+                    ? 'Self-check passed: no issues found.'
+                    : `Self-check issues: ${checked.issues.join(', ')}. ${checked.fixedText !== args.text ? `Cleaned text: ${checked.fixedText.slice(0, 1000)}` : 'Fix these before finishing.'}`
+            };
+        }
+        return { ok: false, text: `Tool "${tool}" is not available.` };
+    }
+
+    const ctx = input.agentContext || {};
+    const context = [
+        `Current project: "${input.title}" (${input.type}). Premise: ${input.premise || '(none yet)'}.`,
+        `Chapters: ${ctx.chapters?.length ? ctx.chapters.join('; ') : '(none)'}. Codex: ${ctx.codexNames?.length ? ctx.codexNames.join(', ') : '(none)'}.`,
+        formatMemoryBlock(buildConversationMemory(input.history, input.message))
+    ].filter(Boolean).join('\n');
+
+    async function decide({ history, step, maxSteps }) {
+        const prompt = buildToolLoopPrompt({ task: input.message, context, history, step, maxSteps });
+        let text = '';
+        if (ai) {
+            try { text = await runWorkersAi(ai, { ...input, mode: 'agent' }, prompt); if (text) brainSource = 'workers-ai'; }
+            catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
+        }
+        if (!text && geminiKey(env)) {
+            try { text = await callGemini(env, prompt, 1200); if (text) brainSource = 'gemini'; }
+            catch (err) { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); }
+        }
+        if (!text && apiKey) {
+            try { text = await callOpenAi(apiKey, prompt, 1200); if (text) brainSource = 'openai'; }
+            catch (err) { reasons.push(classifyBrainError(err, 'openai')); }
+        }
+        if (text) return text;
+        // No live brain this step: deterministic driver, same loop.
+        brainSource = brainSource || 'tool-fallback';
+        return fallbackDecision(input.message, history);
+    }
+
+    const result = await runToolLoop({
+        task: input.message,
+        decide,
+        execute,
+        checkFinal: (reply) => checkAnswer(reply, { mode: 'speak', sourceCount: sources.length, message: input.message }),
+        maxSteps: MAX_TOOL_STEPS
+    });
+
+    let reply = result.reply;
+    let actions = result.actions || [];
+    if (!reply) {
+        // Step budget / unusable decisions: honest synthesis from the
+        // trace, or the keyword in-app planner — never a fake success.
+        const keyword = demoAgentPlan(input.message, { title: input.title });
+        if (keyword?.actions?.length && !result.trace.length) {
+            reply = keyword.reply; actions = keyword.actions;
+        } else if (result.trace.length) {
+            reply = `I worked ${result.trace.length} tool step${result.trace.length === 1 ? '' : 's'} but did not finish cleanly (${result.stoppedReason}). What the tools returned:\n${result.trace.map((t) => `${t.ok ? '✅' : '⚠️'} ${t.tool}: ${t.summary}`).join('\n')}`;
+        } else {
+            reply = 'I could not turn that into tool work I can do yet. I can search the web, calculate exactly, and — when you are signed in — read and save files in your vault, plus the in-app project/Codex/plan actions.';
+        }
+    }
+    const plan = sanitizePlan({ reply, actions }) || { reply, actions: [] };
+    return Response.json({
+        text: plan.reply,
+        plan,
+        source: brainSource || 'tool-fallback',
+        toolTrace: result.trace,
+        toolSteps: result.steps,
+        stoppedReason: result.stoppedReason,
+        ...(result.selfcheck ? { selfcheck: result.selfcheck } : {}),
+        ...(sources.length ? { searched: true, backend: searchBackend, sources } : {}),
+        ...(reasons.length ? { fallbackReasons: reasons } : {})
+    });
+}
+
 async function handleAgent(request, input) {
+    // Multi-step tool loop for search/vault/calc tasks; the proven
+    // one-shot planner below still handles plain in-app tasks fast.
+    if (input.mode === 'tool_agent' || detectToolTask(input.message)) {
+        return handleToolAgent(request, input);
+    }
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
     const fallback = (source, warning, reasons) => {
@@ -794,7 +974,7 @@ export async function POST(request) {
 
     const mode = clean(body?.mode);
     if (!MODES.has(mode)) {
-        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', 'speak', 'agent', or 'organize_day'." }, { status: 400 });
+        return Response.json({ error: "mode must be 'outline', 'chapter', 'alchemist', 'speak', 'agent', 'tool_agent', or 'organize_day'." }, { status: 400 });
     }
 
     const input = {
@@ -827,7 +1007,7 @@ export async function POST(request) {
         webUnavailable: false
     };
 
-    if (mode === 'agent') return handleAgent(request, input);
+    if (mode === 'agent' || mode === 'tool_agent') return handleAgent(request, input);
     if (mode === 'organize_day') return handleOrganizeDay(request, input);
 
     // Deterministic tools: exact math/conversion/date answers, no Neurons.

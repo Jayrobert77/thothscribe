@@ -595,7 +595,7 @@ export default function Page() {
     async function apiGenerate(mode, proj, extra = {}) {
         const res = await fetch('/api/generate', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...(accountTokenRef.current ? { Authorization: `Bearer ${accountTokenRef.current}` } : {}) },
             body: JSON.stringify({
                 mode,
                 title: proj?.title || 'Untitled',
@@ -1176,6 +1176,8 @@ export default function Page() {
         setAgentStatus('🤖 Thoth is planning…');
         setError('');
         let plan = null;
+        let toolTrace = [];
+        let toolSources = [];
         try {
             const data = await apiGenerate('agent', project || blankProject(), {
                 message, history, chamber,
@@ -1186,6 +1188,8 @@ export default function Page() {
                 }
             });
             plan = sanitizePlan(data.plan);
+            toolTrace = Array.isArray(data.toolTrace) ? data.toolTrace.slice(0, 8) : [];
+            toolSources = Array.isArray(data.sources) ? data.sources : [];
             if (data.warning) setNotice(data.warning);
         } catch {
             plan = null;
@@ -1199,7 +1203,7 @@ export default function Page() {
             return;
         }
         const results = await executeAgentActions(plan);
-        setChat((prev) => [...prev, { role: 'thoth', text: plan.reply, actions: results }]);
+        setChat((prev) => [...prev, { role: 'thoth', text: plan.reply, actions: results, toolTrace, sources: toolSources }]);
         setBusy(''); setAgentStatus('');
         speakAloud(plan.reply);
     }
@@ -1736,6 +1740,17 @@ export default function Page() {
                                                         <span className="mb-1 block uppercase tracking-wider opacity-70">Sources</span>
                                                         {m.sources.map((src, si) => (
                                                             <a key={si} href={src.url} target="_blank" rel="noreferrer" className="mb-1 block text-teal-200 underline">[{si + 1}] {src.title}</a>
+                                                        ))}
+                                                    </span>
+                                                )}
+                                                {m.toolTrace?.length > 0 && (
+                                                    <span className="mt-3 block rounded-xl border border-amber-300/30 bg-amber-300/[0.06] px-3 py-2.5">
+                                                        <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-amber-200">🔧 Tool steps</span>
+                                                        {m.toolTrace.map((t, ti) => (
+                                                            <span key={ti} className="mb-1.5 block text-sm">
+                                                                <span>{t.ok ? '✅' : '⚠️'} {t.tool}</span>
+                                                                {t.summary && <span className="mt-0.5 block whitespace-pre-wrap text-xs text-stone-300">{t.summary}</span>}
+                                                            </span>
                                                         ))}
                                                     </span>
                                                 )}
