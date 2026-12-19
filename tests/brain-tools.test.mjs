@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pickRoute, complexityScore, sseDeltaText, chunkText, DEEP_MODEL, FAST_MODEL, BEAST_MODEL, geminiThinkingLevel, geminiGenerationConfig } from '../lib/brain.js';
+import { pickRoute, complexityScore, sseDeltaText, chunkText, DEEP_MODEL, FAST_MODEL, BEAST_MODEL, geminiThinkingLevel, geminiGenerationConfig, geminiFirst, GEMINI_DEADLINE_MS, GEMINI_STREAM_FIRST_DELTA_MS } from '../lib/brain.js';
 import { runTool, calc } from '../lib/tools.js';
 
 test('simple greeting routes fast (saves Neurons)', () => {
@@ -61,4 +61,11 @@ test('Gemini speed tune: LOW thinking by default, MEDIUM only for hard reasoning
     assert.equal(geminiThinkingLevel('low', { THOTH_GEMINI_THINKING: 'high' }), 'HIGH');
     assert.equal(geminiThinkingLevel('low', { THOTH_GEMINI_THINKING: 'minimal' }), 'LOW'); // unsupported on 3.8 Flash
     assert.deepEqual(geminiGenerationConfig(800, 'low'), { maxOutputTokens: 800, thinkingConfig: { thinkingLevel: 'LOW' } });
+});
+
+test('snappy fix: Gemini first for deep talk, never for agent plumbing or fast tier', () => {
+    assert.equal(geminiFirst({ mode: 'speak' }, pickRoute({ mode: 'speak', message: 'How should I price and market my book launch strategy?' })), true);
+    assert.equal(geminiFirst({ mode: 'agent' }, pickRoute({ mode: 'agent', message: 'Create a project and outline it' })), false);
+    assert.equal(geminiFirst({ mode: 'speak' }, pickRoute({ mode: 'speak', message: 'Hello Thoth' })), false);
+    assert.ok(GEMINI_DEADLINE_MS <= 20000 && GEMINI_STREAM_FIRST_DELTA_MS <= 15000);
 });

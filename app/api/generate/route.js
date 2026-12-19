@@ -1,6 +1,6 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
-import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig } from '../../../lib/brain.js';
+import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig, geminiFirst, GEMINI_DEADLINE_MS, GEMINI_STREAM_FIRST_DELTA_MS, GEMINI_STREAM_DEADLINE_MS } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
 import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
@@ -388,9 +388,9 @@ async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low'
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             generationConfig: geminiGenerationConfig(maxTokens, reasoningEffort, env)
         }),
-        // Never hang a seeker ~105s again: give up and let the free
-        // Workers AI fallback answer instead.
-        signal: AbortSignal.timeout(60000)
+        // Short deadline: a slow Gemini hands off to the free fallback
+        // in seconds instead of hanging a seeker for a minute.
+        signal: AbortSignal.timeout(GEMINI_DEADLINE_MS)
     });
     if (!res.ok) throw new Error(`Gemini ${res.status}`);
     const data = await res.json();
@@ -401,6 +401,10 @@ async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low
     const key = geminiKey(env);
     if (!key) return '';
     const model = env.GEMINI_MODEL || GEMINI_MODEL;
+    const controller = new AbortController();
+    const overall = setTimeout(() => controller.abort(), GEMINI_STREAM_DEADLINE_MS);
+    let firstDelta = setTimeout(() => controller.abort(), GEMINI_STREAM_FIRST_DELTA_MS);
+    try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -409,7 +413,7 @@ async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
             generationConfig: geminiGenerationConfig(maxTokens, reasoningEffort, env)
         }),
-        signal: AbortSignal.timeout(90000)
+        signal: controller.signal
     });
     if (!res.ok || !res.body) throw new Error(`Gemini stream ${res.status}`);
     const reader = res.body.getReader();
@@ -425,11 +429,12 @@ async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low
             try {
                 const data = JSON.parse(line.slice(5).trim());
                 const delta = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-                if (delta) { full += delta; send({ type: 'delta', text: delta }); }
+                if (delta) { if (firstDelta) { clearTimeout(firstDelta); firstDelta = null; } full += delta; send({ type: 'delta', text: delta }); }
             } catch { /* partial frame */ }
         }
     }
     return full.trim();
+    } finally { clearTimeout(overall); if (firstDelta) clearTimeout(firstDelta); }
 }
 
 function workersAiText(result) {
@@ -525,7 +530,7 @@ async function streamSpeak(input, searchMeta, withSources) {
         send({ type: 'meta', ...(searchMeta || {}), model: ai ? route.model : null, tier: route.tier });
         let full = '';
         const reasons = [];
-        if (geminiKey(env) && route.tier !== 'fast') {
+        if (geminiKey(env) && geminiFirst(input, route)) {
             try {
                 full = await streamGemini(env, buildPrompt(input), route.maxTokens, send, route.reasoningEffort);
                 if (!full) reasons.push(emptyReason('gemini'));
@@ -557,7 +562,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                         for (const line of frame.split('\n')) {
                             if (!line.startsWith('data:')) continue;
                             const delta = sseDeltaText(line.slice(5).trim());
-                            if (delta) { full += delta; send({ type: 'delta', text: delta }); }
+                            if (delta) { if (firstDelta) { clearTimeout(firstDelta); firstDelta = null; } full += delta; send({ type: 'delta', text: delta }); }
                         }
                     }
                 }
@@ -565,7 +570,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                     for (const line of buffer.split('\n')) {
                         if (!line.startsWith('data:')) continue;
                         const delta = sseDeltaText(line.slice(5).trim());
-                        if (delta) { full += delta; send({ type: 'delta', text: delta }); }
+                        if (delta) { if (firstDelta) { clearTimeout(firstDelta); firstDelta = null; } full += delta; send({ type: 'delta', text: delta }); }
                     }
                 }
             } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); full = full || ''; }
@@ -885,7 +890,7 @@ export async function POST(request) {
 
     const env = envEarly;
     const reasons = [];
-    if (geminiKey(env) && pickRoute(input, env).tier !== 'fast') {
+    if (geminiKey(env) && geminiFirst(input, pickRoute(input, env))) {
         try {
             const route = pickRoute(input, env);
             const text = await callGemini(env, buildPrompt(input), route.maxTokens, route.reasoningEffort);
