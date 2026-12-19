@@ -6,7 +6,7 @@ import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfch
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
 import { isIcsText, icsToDayNotes } from '../../../lib/ics.js';
 import { AGENT_PRINCIPLES, SYSTEM_PROMPT } from '../../../lib/persona.js';
-import { keyedSearch, cleanSearchQuery, relevantResults } from '../../../lib/search.js';
+import { keyedSearch, cleanSearchQuery, relevantResults, rankResults, needsWebSearch, parseBingHtml } from '../../../lib/search.js';
 import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
 import { collectWorkersStream, workersResultText } from '../../../lib/streaming.js';
 import { instructionRules, isTechnical, referencesProject } from '../../../lib/prompt.js';
@@ -235,12 +235,7 @@ function demoGeneration(input) {
 // first when configured; this keyless set remains the fallback.
 // Only the seeker's query leaves the server — no project/Codex data.
 
-const SEARCH_HINTS = /\b(search|look ?up|google|latest|news|today|tonight|yesterday|this week|current(ly)?|recent|price|cost of|weather|forecast|score|who won|when (is|does|did)|release date|stock|exchange rate|trending|happening)\b/i;
-
-function needsSearch(message, force) {
-    if (force) return true;
-    return SEARCH_HINTS.test(message || '');
-}
+// needsWebSearch lives in lib/search.js (tested there).
 
 function stripTags(html) {
     return html
@@ -284,16 +279,7 @@ async function searchHackerNews(query) {
 async function searchBing(query) {
     const res = await fetchWithTimeout(`https://www.bing.com/search?q=${encodeURIComponent(query)}`);
     if (!res.ok) throw new Error(`Bing ${res.status}`);
-    const html = await res.text();
-    const blocks = [...html.matchAll(/<li class="b_algo"[\s\S]*?<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<p[^>]*>([\s\S]*?)<\/p>)?/g)];
-    const results = blocks.slice(0, 5).map((m) => {
-        let url = m[1].replace(/&amp;/g, '&');
-        const u = url.match(/[?&]u=a1([^&]+)/);
-        if (u) {
-            try { url = Buffer.from(decodeURIComponent(u[1]), 'base64').toString('utf8'); } catch { /* keep redirect */ }
-        }
-        return { title: stripTags(m[2]).slice(0, 160), url, snippet: stripTags(m[3] || '').slice(0, 320) };
-    }).filter((r) => r.title && /^https?:\/\//.test(r.url));
+    const results = parseBingHtml(await res.text());
     if (!results.length) throw new Error('Bing returned no results');
     return results;
 }
@@ -342,17 +328,17 @@ async function webSearch(rawQuery, env = {}) {
     const query = cleanSearchQuery(rawQuery);
     const backends = [['hacker-news', searchHackerNews], ['bing-html', searchBing], ['duckduckgo-lite', searchDuckDuckGo], ['wikipedia', searchWikipedia]];
     const settled = await Promise.allSettled(backends.map(([, fn]) => fn(query)));
-    const seen = new Set(); const merged = []; const used = [];
+    const pool = []; const used = [];
     settled.forEach((r, i) => {
         if (r.status !== 'fulfilled') return;
-        const relevant = relevantResults(query, r.value);
+        const relevant = relevantResults(rawQuery, r.value);
         if (relevant.length) used.push(backends[i][0]);
-        for (const item of relevant) {
-            const key = item.url.replace(/\/$/, '');
-            if (!seen.has(key)) { seen.add(key); merged.push(item); }
-        }
+        pool.push(...relevant);
     });
-    if (merged.length) return { results: merged.slice(0, 6), backend: used.join('+') };
+    // Rank across backends (title/phrase/recency, dedupe, domain cap)
+    // instead of trusting backend order — HN-first junk no longer wins.
+    const merged = rankResults(rawQuery, pool);
+    if (merged.length) return { results: merged, backend: used.join('+') };
     return { results: [], backend: null };
 }
 
@@ -862,7 +848,7 @@ export async function POST(request) {
     // Web search for speak mode when the question needs current facts or
     // the seeker toggled "Search the web" on.
     let searchMeta = null;
-    if (mode === 'speak' && needsSearch(input.message, body?.search === true)) {
+    if (mode === 'speak' && needsWebSearch(input.message, body?.search === true)) {
         const { results, backend } = await webSearch(input.message.slice(0, 200), await cfEnv());
         input.webResults = results;
         input.webUnavailable = results.length === 0;

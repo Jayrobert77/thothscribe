@@ -8,6 +8,10 @@ const nextConfig = {
     async headers() {
         return [
             { source: '/:path*', headers: SECURITY_HEADERS },
+            // Static CSS/JS must never be served as octet-stream
+            // (Chrome ignores stylesheets with a wrong MIME + nosniff).
+            { source: '/_next/static/css/:path*', headers: [{ key: 'Content-Type', value: 'text/css; charset=utf-8' }] },
+            { source: '/_next/static/chunks/:path*', headers: [{ key: 'Content-Type', value: 'application/javascript; charset=utf-8' }] },
             {
                 // Sandbox worker script: worker-only CSP (see route file).
                 // Must come after the general rule so it wins for CSP.

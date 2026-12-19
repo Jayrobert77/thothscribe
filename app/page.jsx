@@ -730,8 +730,14 @@ export default function Page() {
             const deep = voices.find((v) => /male|david|daniel|george|arthur|brian/i.test(v.name)) || voices[0];
             if (deep) utter.voice = deep;
             utter.onboundary = () => { mouthRef.current = { level: 0.16 + Math.random() * 0.14, at: performance.now() }; };
-            utter.onend = () => { mouthRef.current = { level: 0, at: 0 }; resolve(); };
-            utter.onerror = () => { mouthRef.current = { level: 0, at: 0 }; resolve(); };
+            let settled = false;
+            const finish = () => { if (!settled) { settled = true; mouthRef.current = { level: 0, at: 0 }; resolve(); } };
+            utter.onend = finish;
+            utter.onerror = finish;
+            // Desktop Chrome sometimes never fires onend (paused queue /
+            // no voices loaded) — never let Talk hang on it.
+            setTimeout(finish, Math.min(20000, 2500 + cleanText.length * 90));
+            window.speechSynthesis.resume?.();
             window.speechSynthesis.speak(utter);
         });
     }
@@ -744,7 +750,8 @@ export default function Page() {
             const res = await fetch('/api/voice', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ text: cleanText.slice(0, 500) })
+                body: JSON.stringify({ text: cleanText.slice(0, 500) }),
+                signal: AbortSignal.timeout(10000)
             });
             if (!res.ok) throw new Error('server voice unavailable');
             const blob = await res.blob();
@@ -1436,7 +1443,12 @@ export default function Page() {
         setVoiceOn(true); voiceOnRef.current = true;
         setVoiceNotice('');
         greetedRef.current = true;
-        await speakAloud('I am Thoth. I am listening — speak to me.', true);
+        setVoiceNotice('🗣 Thoth is greeting you — then speak.');
+        await Promise.race([
+            speakAloud('I am Thoth. I am listening — speak to me.', true),
+            new Promise((r) => setTimeout(r, 12000))
+        ]);
+        if (converseRef.current) setVoiceNotice('🎙 Thoth is listening — speak now.');
         let silentRounds = 0;
         while (converseRef.current) {
             const { text: heard, error, message } = await listenOnce();
@@ -1648,7 +1660,7 @@ export default function Page() {
                         </li>
                     ))}
                 </ul>
-                <p className="mt-auto pt-6 text-xs text-stone-500">Projects autosave in this browser. Demo replies until a live key is set on the server.</p>
+                <p className="mt-auto pt-6 text-xs text-stone-500">Projects autosave in this browser and sync to your account when signed in. Thoth live brain is on.</p>
             </aside>
             <main className="flex min-w-0 flex-1 flex-col">
                 <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
