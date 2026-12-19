@@ -1,11 +1,11 @@
-// /api/files — Thoth artifact vault (R2), gated OFF.
+// /api/files — Thoth artifact vault (R2), live since 2026-12-18.
 // GET list | GET ?key= download | POST multipart upload |
 // POST JSON {action:'export',name,content} versioned export |
 // DELETE ?key= . Session auth (Bearer) + per-user key prefix.
-// Returns honest 503 until Jay approves enabling R2 (may need card),
-// bucket thoth-vault exists, THOTH_VAULT binding + THOTH_R2_ENABLED=1.
+// Honest 503 if flag/binding ever go missing; 401 signed out.
+// UI: components/vault-panel.jsx (📁 My Vault).
 import { sessionEmail } from '../../../lib/account.js';
-import { vaultStatus, putUpload, putVersionedExport, listFiles, getFile, deleteFile } from '../../../lib/vault.js';
+import { vaultStatus, validateUpload, putUpload, putVersionedExport, listFiles, getFile, deleteFile } from '../../../lib/vault.js';
 
 async function ctx() {
     try {
@@ -41,6 +41,8 @@ export async function POST(request) {
     if (type.includes('multipart/form-data')) {
         const form = await request.formData(); const file = form.get('file');
         if (!file || typeof file.arrayBuffer !== 'function') return Response.json({ok:false,error:'Attach a file.'},{status:400});
+        const check = validateUpload(file.name, file.size);
+        if (!check.ok) return Response.json({ok:false,error:check.error},{status:check.status});
         const r = await putUpload(g.bucket, g.email, { name:file.name, body:await file.arrayBuffer(), size:file.size, contentType:file.type });
         return Response.json(r.json,{status:r.status});
     }

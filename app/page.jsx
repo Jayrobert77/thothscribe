@@ -4,11 +4,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogoStamp } from '../components/logo-stamp';
 import { ThothMark } from '../components/thoth-mark';
 import { TalkingAvatar } from '../components/talking-avatar.jsx';
+import { VaultPanel } from '../components/vault-panel.jsx';
 import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { runJsSandboxed } from '../lib/js-sandbox.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
+import { greetingDecision, tapStartsOwnVoice, micErrorMessage, isFatalMicError, voiceInputPath, pickRecorderMime, shouldStopRecording, SPEECH_RMS_THRESHOLD } from '../lib/voice-start.js';
 
 const SAMPLE_INBOX = `From: Maria Chen <maria@brightpath.example>
 Subject: Q3 launch review — need your sign-off today
@@ -35,6 +37,7 @@ const USAGE_KEY = 'thoth-usage-v1';
 const WAITLIST_KEY = 'thoth-waitlist-v1';
 const SIGNUP_KEY = 'thoth-signup-v1';
 const ACCOUNT_KEY = 'thoth-account-v1';
+const VOICE_KEY = 'thoth-voice-on-v1';
 const FREE_DAILY_LIMIT = 20;
 
 const PLANS = [
@@ -233,6 +236,16 @@ export default function Page() {
     const [listening, setListening] = useState(false);
     const [converseOn, setConverseOn] = useState(false);
     const [speaking, setSpeaking] = useState(false);
+    // Auto-voice (Jay phone test): greeting attempts itself on load;
+    // browsers that block audible autoplay unlock on the first tap
+    // anywhere, and Thoth greets then — no button hunt.
+    const [voiceUnlocked, setVoiceUnlocked] = useState(false);
+    const [greetingState, setGreetingState] = useState('waiting'); // waiting|speaking|done|blocked
+    const [voiceNotice, setVoiceNotice] = useState('');
+    const audioCtxRef = useRef(null);
+    const greetedRef = useRef(false);
+    const greetingBusyRef = useRef(false);
+    const voiceOnRef = useRef(true);
     const converseRef = useRef(false);
     const recRef = useRef(null);
     const [account, setAccount] = useState(null); // { email, name, plan }
@@ -275,6 +288,7 @@ export default function Page() {
         } catch { /* keep in-memory defaults */ }
         try {
             if (localStorage.getItem(CREATION_LIGHT_KEY) === 'off') setCreationLightOn(false);
+            if (localStorage.getItem(VOICE_KEY) === 'off') { setVoiceOn(false); voiceOnRef.current = false; }
         } catch { /* default on */ }
         setLoaded(true);
         // Warm the two most likely creation-light clips (metadata only)
@@ -646,6 +660,29 @@ export default function Page() {
         if (text) updateProject({ alchemist: { ...a, output: text } });
     }
 
+    // ONE shared AudioContext, created/resumed synchronously inside a
+    // user gesture. iOS Safari starts contexts 'suspended' and a
+    // context created after an await (e.g. after the TTS fetch) may
+    // never run — the old code built a fresh context per reply and
+    // never resumed it, so on Jay's phone Thoth could be silent with
+    // the speaking state stuck. Unlocking once, in-gesture, fixes it.
+    function unlockAudio() {
+        try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return null;
+            if (!audioCtxRef.current) audioCtxRef.current = new AC();
+            const ctx = audioCtxRef.current;
+            if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+            // Silent blip inside the gesture: marks audio as allowed.
+            const src = ctx.createBufferSource();
+            src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
+            src.connect(ctx.destination);
+            src.start(0);
+            setVoiceUnlocked(true);
+            return ctx;
+        } catch { return null; }
+    }
+
     // Feed the talking avatar from a WebAudio node: RMS level -> mouthRef.
     // Returns a stop function. Never throws into the voice path.
     function feedAvatarAnalyser(ctx, node) {
@@ -671,13 +708,14 @@ export default function Page() {
     // fallback carries the beak instead.
     function feedAvatarFromAudioElement(audio) {
         try {
-            const AC = window.AudioContext || window.webkitAudioContext;
-            const ctx = new AC();
+            const ctx = unlockAudio();
+            if (!ctx) return () => {};
             const srcNode = ctx.createMediaElementSource(audio);
             srcNode.connect(ctx.destination);
             const stop = feedAvatarAnalyser(ctx, srcNode);
-            ctx.resume().catch(() => {});
-            return () => { stop(); ctx.close().catch(() => {}); };
+            // Shared context stays open for the next reply; only this
+            // element's node is disconnected.
+            return () => { stop(); try { srcNode.disconnect(); } catch { /* done */ } };
         } catch { return () => {}; }
     }
 
@@ -716,8 +754,12 @@ export default function Page() {
             // (~96 Hz deep, temple reverb): pitch down, warm bass, soft top,
             // generated-impulse reverb. Falls back to plain playback.
             try {
-                const AC = window.AudioContext || window.webkitAudioContext;
-                const ctx = new AC();
+                const ctx = unlockAudio();
+                if (!ctx) throw new Error('no audio context');
+                if (ctx.state === 'suspended') {
+                    await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 800))]);
+                    if (ctx.state === 'suspended') throw new Error('audio locked until first tap');
+                }
                 const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
                 const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.95;
                 const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 3;
@@ -736,10 +778,9 @@ export default function Page() {
                 comp.connect(dry); dry.connect(ctx.destination);
                 comp.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
                 const stopAvatar = feedAvatarAnalyser(ctx, comp);
-                audioRef.current = { pause: () => { stopAvatar(); try { src.stop(); } catch { /* done */ } ctx.close().catch(() => {}); } };
+                audioRef.current = { pause: () => { stopAvatar(); try { src.stop(); } catch { /* done */ } } };
                 await new Promise((resolve) => { src.onended = resolve; src.start(); });
                 stopAvatar();
-                await ctx.close().catch(() => {});
             } catch {
                 const audio = new Audio(URL.createObjectURL(blob));
                 const stopAvatar = feedAvatarFromAudioElement(audio);
@@ -780,23 +821,71 @@ export default function Page() {
         stopAvatar();
     }
 
-    async function playClonedGreeting() {
+    // Returns true if the greeting actually sounded. In auto mode a
+    // blocked autoplay (NotAllowedError) is reported, not retried
+    // through TTS — the first-tap unlock will greet instead.
+    async function playClonedGreeting(auto = false) {
+        if (greetingBusyRef.current) return false;
+        greetingBusyRef.current = true;
         setSpeaking(true);
+        setGreetingState('speaking');
         try {
             const audio = new Audio('/audio/thoth-greeting.mp3');
+            audio.setAttribute('playsinline', '');
             const stopAvatar = feedAvatarFromAudioElement(audio);
             await playAudioElement(audio, stopAvatar);
+            greetedRef.current = true;
+            setGreetingState('done');
+            return true;
         } catch {
-            await speakAloud(greetingText(), true);
+            if (auto) { setGreetingState('blocked'); return false; }
+            try {
+                await speakAloud(greetingText(), true);
+                greetedRef.current = true;
+                setGreetingState('done');
+                return true;
+            } catch { setGreetingState('blocked'); return false; }
         } finally {
+            greetingBusyRef.current = false;
             setSpeaking(false);
         }
     }
 
     function hearThothVoice() {
-        setVoiceOn(true);
+        unlockAudio();
+        setVoiceOn(true); voiceOnRef.current = true;
+        try { localStorage.setItem(VOICE_KEY, 'on'); } catch { /* ignore */ }
         playClonedGreeting();
     }
+
+    // Automatic greeting: try on load (allowed in installed/engaged
+    // contexts); if the browser blocks it, the first tap/keypress
+    // ANYWHERE unlocks audio and Thoth greets immediately. Taps on
+    // Talk/Converse/voice-toggle run their own flow instead.
+    useEffect(() => {
+        if (!loaded) return undefined;
+        const decision = greetingDecision({ loaded, voiceOn: voiceOnRef.current, alreadyGreeted: greetedRef.current, view: 'chat' });
+        let timer = 0;
+        if (decision.greet) {
+            timer = setTimeout(() => { playClonedGreeting(true); }, 700);
+        }
+        const unlock = (event) => {
+            unlockAudio();
+            if (greetedRef.current || !voiceOnRef.current) return;
+            if (tapStartsOwnVoice(event.target)) { greetedRef.current = true; setGreetingState('done'); return; }
+            playClonedGreeting(true);
+        };
+        window.addEventListener('pointerdown', unlock, true);
+        window.addEventListener('touchend', unlock, true);
+        window.addEventListener('keydown', unlock, true);
+        return () => {
+            clearTimeout(timer);
+            window.removeEventListener('pointerdown', unlock, true);
+            window.removeEventListener('touchend', unlock, true);
+            window.removeEventListener('keydown', unlock, true);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loaded]);
 
     function openSignup(planKey = 'seeker') {
         setSignup((prev) => ({ ...prev, plan: planKey }));
@@ -855,6 +944,7 @@ export default function Page() {
 
     function openTool(toolTab) {
         if (toolTab === 'organize') { setView('organize'); setSidebarOpen(false); return; }
+        if (toolTab === 'vault') { setView('vault'); setSidebarOpen(false); return; }
         if (['meet', 'pricing', 'signup'].includes(toolTab)) { setView(toolTab); setSidebarOpen(false); return; }
         setTab(toolTab);
         setView('studio');
@@ -1207,25 +1297,126 @@ export default function Page() {
 
     // Continuous voice conversation: listen -> transcribe -> Thoth replies
     // aloud (living avatar moves) -> listen again, until switched off.
-    function listenOnce() {
-        return new Promise((resolve) => {
-            const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
-            if (!Recognition) { resolve(''); return; }
-            const rec = new Recognition();
-            recRef.current = rec;
-            rec.lang = 'en-US';
-            rec.interimResults = false;
-            setListening(true);
-            let done = false;
-            const finish = (text) => { if (!done) { done = true; setListening(false); resolve(text || ''); } };
-            rec.onresult = (event) => finish(event.results[0][0].transcript);
-            rec.onend = () => finish('');
-            rec.onerror = () => finish('');
-            try { rec.start(); } catch { finish(''); }
+    // Two hearing paths: SpeechRecognition where the browser has it,
+    // otherwise record a clip and let the server transcribe it
+    // (/api/transcribe, Workers AI Whisper) — iOS Safari / webviews.
+    function currentVoicePath() {
+        return voiceInputPath({
+            hasRecognition: typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
+            hasMediaRecorder: typeof window !== 'undefined' && typeof window.MediaRecorder !== 'undefined',
+            hasGetUserMedia: typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia)
         });
     }
 
+    // Resolves { text, error } — error is a mic error code, never a
+    // silent '' the caller loops on forever.
+    function listenOnceRecognition() {
+        return new Promise((resolve) => {
+            const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            const rec = new Recognition();
+            recRef.current = rec;
+            rec.lang = 'en-US';
+            rec.interimResults = true;
+            rec.maxAlternatives = 1;
+            setListening(true);
+            let done = false;
+            let heard = '';
+            const finish = (text, error = '') => {
+                if (done) return;
+                done = true;
+                clearTimeout(cap);
+                setListening(false);
+                resolve({ text: (text || '').trim(), error });
+            };
+            const cap = setTimeout(() => { try { rec.stop(); } catch { /* ignore */ } finish(heard, heard ? '' : 'no-speech'); }, 15000);
+            rec.onresult = (event) => {
+                for (const result of event.results) {
+                    if (result[0]?.transcript) heard = result[0].transcript;
+                    if (result.isFinal) finish(heard);
+                }
+            };
+            rec.onerror = (event) => finish(heard, heard ? '' : (event.error || 'unknown'));
+            rec.onend = () => finish(heard, heard ? '' : 'no-speech');
+            try { rec.start(); } catch { finish('', 'aborted'); }
+        });
+    }
+
+    async function listenOnceRecord() {
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (err) {
+            const code = err?.name === 'NotAllowedError' ? 'not-allowed' : err?.name === 'NotFoundError' ? 'audio-capture' : 'unknown';
+            return { text: '', error: code };
+        }
+        setListening(true);
+        try {
+            const mime = pickRecorderMime((m) => window.MediaRecorder.isTypeSupported(m));
+            const recorder = new window.MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+            recRef.current = recorder;
+            const chunks = [];
+            recorder.ondataavailable = (e) => { if (e.data?.size) chunks.push(e.data); };
+            const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
+            // Voice-activity stop: end the clip after a breath of silence.
+            const ctx = unlockAudio();
+            let raf = 0;
+            let vadOk = false;
+            try {
+            if (ctx) {
+                const srcNode = ctx.createMediaStreamSource(stream);
+                const analyser = ctx.createAnalyser();
+                analyser.fftSize = 512;
+                srcNode.connect(analyser);
+                const buf = new Uint8Array(analyser.fftSize);
+                const startedAt = performance.now();
+                let lastLoudAt = startedAt;
+                let heardSpeech = false;
+                const tick = () => {
+                    analyser.getByteTimeDomainData(buf);
+                    const now = performance.now();
+                    if (rmsLevel(buf) >= SPEECH_RMS_THRESHOLD) { heardSpeech = true; lastLoudAt = now; }
+                    if (recorder.state === 'recording' && shouldStopRecording({ startedAt, lastLoudAt, heardSpeech, now })) {
+                        try { recorder.stop(); } catch { /* done */ }
+                        return;
+                    }
+                    if (recorder.state === 'recording') raf = requestAnimationFrame(tick);
+                };
+                tick();
+                vadOk = true;
+            }
+            } catch { vadOk = false; }
+            if (!vadOk) {
+                setTimeout(() => { try { recorder.stop(); } catch { /* done */ } }, 6000);
+            }
+            recorder.start();
+            await stopped;
+            cancelAnimationFrame(raf);
+            const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/mp4' });
+            if (!blob.size) return { text: '', error: 'no-speech' };
+            setVoiceNotice('𓂀 Thoth is making out your words…');
+            const form = new FormData();
+            form.append('audio', blob, `voice.${(blob.type.includes('webm') ? 'webm' : blob.type.includes('ogg') ? 'ogg' : 'm4a')}`);
+            const res = await fetch('/api/transcribe', { method: 'POST', body: form });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) return { text: '', error: 'unsupported', message: data.error || '' };
+            return data.text ? { text: data.text, error: '' } : { text: '', error: 'no-speech' };
+        } catch {
+            return { text: '', error: 'unknown' };
+        } finally {
+            setListening(false);
+            stream.getTracks().forEach((t) => t.stop());
+        }
+    }
+
+    function listenOnce() {
+        const path = currentVoicePath();
+        if (path === 'recognition') return listenOnceRecognition();
+        if (path === 'record') return listenOnceRecord();
+        return Promise.resolve({ text: '', error: 'unsupported' });
+    }
+
     async function toggleConverse() {
+        unlockAudio(); // synchronous, inside the tap — iOS requirement
         if (converseRef.current) {
             converseRef.current = false;
             setConverseOn(false);
@@ -1233,40 +1424,49 @@ export default function Page() {
             window.speechSynthesis?.cancel();
             audioRef.current?.pause();
             setSpeaking(false); setListening(false);
+            setVoiceNotice('');
             return;
         }
-        const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
-        if (!Recognition) {
-            setError('Voice conversation needs a browser with speech recognition (Chrome/Edge, or Safari on iPhone). You can still type, and Thoth speaks back.');
+        if (currentVoicePath() === 'none') {
+            setVoiceNotice(micErrorMessage('unsupported'));
             return;
         }
         converseRef.current = true;
         setConverseOn(true);
-        setVoiceOn(true);
+        setVoiceOn(true); voiceOnRef.current = true;
+        setVoiceNotice('');
+        greetedRef.current = true;
         await speakAloud('I am Thoth. I am listening — speak to me.', true);
+        let silentRounds = 0;
         while (converseRef.current) {
-            const heard = await listenOnce();
+            const { text: heard, error, message } = await listenOnce();
             if (!converseRef.current) break;
-            if (!heard.trim()) { await new Promise((r) => setTimeout(r, 600)); continue; }
+            if (error && isFatalMicError(error)) {
+                setVoiceNotice(message || micErrorMessage(error));
+                break;
+            }
+            if (!heard.trim()) {
+                silentRounds += 1;
+                if (silentRounds >= 3) { setVoiceNotice(micErrorMessage('no-speech')); break; }
+                await new Promise((r) => setTimeout(r, 500));
+                continue;
+            }
+            silentRounds = 0;
+            setVoiceNotice('');
             await sendChat(null, heard.trim());
         }
+        converseRef.current = false;
         setConverseOn(false);
+        setListening(false);
     }
 
-    function listen() {
-        const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
-        if (!Recognition) {
-            setError('Voice input is not supported in this browser — type to Thoth instead, and he can still speak back.');
-            return;
-        }
-        const rec = new Recognition();
-        rec.lang = 'en-US';
-        rec.interimResults = false;
-        setListening(true);
-        rec.onresult = (event) => setChatInput(event.results[0][0].transcript);
-        rec.onend = () => setListening(false);
-        rec.onerror = () => setListening(false);
-        rec.start();
+    async function listen() {
+        unlockAudio();
+        if (currentVoicePath() === 'none') { setVoiceNotice(micErrorMessage('unsupported')); return; }
+        setVoiceNotice('');
+        const { text, error, message } = await listenOnce();
+        if (text) { setChatInput(text); setVoiceNotice('Heard you — tap Ask, or edit first.'); }
+        else if (error && error !== 'aborted') setVoiceNotice(message || micErrorMessage(error));
     }
 
     function exportMarkdown(projArg) {
@@ -1356,7 +1556,7 @@ export default function Page() {
                 ) : (
                     <button type="button" className="btn mt-3 w-full border border-amber-300/60 bg-amber-300/10 text-amber-100" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up free</button>
                 )}
-                <button type="button" className="btn btn-ghost mt-2 w-full" onClick={hearThothVoice}>🔊 Hear Thoth&apos;s voice</button>
+                <button type="button" data-no-auto-greet className="btn btn-ghost mt-2 w-full" onClick={hearThothVoice}>🔊 Hear Thoth&apos;s voice</button>
                 <button type="button" className="btn btn-ghost mt-2 w-full" aria-pressed={creationLightOn} onClick={() => { const next = !creationLightOn; setCreationLightOn(next); try { localStorage.setItem(CREATION_LIGHT_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } }}>✨ Creation light: {creationLightOn ? 'On' : 'Off'}</button>
                 <div className="mt-3 flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-amber-300/[0.07] px-3 py-2.5">
                     <span className="rounded-full border border-amber-300/50 bg-amber-300/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-100">Free plan</span>
@@ -1415,6 +1615,7 @@ export default function Page() {
                         <button key={key} type="button" onClick={() => openTool(key)} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">{label}</button>
                     ))}
                     <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📅 Organize my day</button>
+                    <button type="button" onClick={() => openTool('vault')} aria-pressed={view === 'vault'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'vault' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📁 My Vault — my files</button>
                     <button type="button" onClick={() => { setView('meet'); setSidebarOpen(false); }} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🎬 Meet Thoth — videos</button>
                     <button type="button" onClick={() => { setView('pricing'); setSidebarOpen(false); }} aria-pressed={view === 'pricing'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'pricing' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>💎 Plans &amp; pricing</button>
                 </nav>
@@ -1452,11 +1653,11 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : '✍️ Studio'}</p>
-                    <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } }} aria-pressed={voiceOn}>
-                        {voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off"}
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : '✍️ Studio'}</p>
+                    <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playClonedGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
+                        {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
-                    <button type="button" className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Thoth speaking… tap to stop" : "⏹ End conversation") : "🗣 Converse with Thoth"}</button>
+                    <button type="button" data-no-auto-greet className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Speaking… tap to stop" : "⏹ End") : "🗣 Talk"}</button>
                 </header>
                     {view === 'chat' && (
                         <>
@@ -1470,11 +1671,14 @@ export default function Page() {
                                                     <p className="text-[11px] uppercase tracking-[0.3em] text-amber-200/90">THOTH AI · Your Living Codex Awaits</p>
                                                     <h1 className="mt-1 !text-3xl text-amber-50 sm:!text-5xl">I am Thoth. Ask me anything.</h1>
                                                     <p className="mx-auto mt-1 max-w-xl text-sm text-stone-200">{greetingText()}</p>
-                                                    <div className="mt-3 flex flex-wrap justify-center gap-2" aria-label="Talk to Thoth">
-                                                        <button type="button" className="btn btn-gold !rounded-full !px-5 !py-2.5 text-base" onClick={toggleConverse}>{converseOn ? '⏹ End conversation' : '🗣 Talk with Thoth'}</button>
+                                                    <div className="mt-3 flex flex-col items-center gap-2" aria-label="Talk to Thoth">
+                                                        <button type="button" data-no-auto-greet data-testid="big-talk" className="btn btn-gold w-full max-w-md !min-h-[68px] !rounded-full !px-6 !py-4 text-xl font-bold shadow-[0_0_32px_rgba(231,196,118,0.45)]" onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? '🎙 Listening… tap to stop' : speaking ? '🗣 Thoth is speaking…' : '⏹ End conversation') : '🎙 Talk to Thoth'}</button>
+                                                        <p className="max-w-md text-sm text-amber-100" role="status" aria-live="polite">{voiceNotice || (listening ? '🎙 Thoth is listening — speak now.' : speaking ? '🗣 Thoth is speaking…' : greetingState === 'blocked' ? '👆 Tap anywhere and Thoth will greet you out loud.' : greetingState === 'done' ? 'Just talk — or type below. Thoth answers out loud.' : 'Thoth will greet you out loud — tap anywhere if you do not hear him.')}</p>
+                                                        <div className="flex flex-wrap justify-center gap-2">
                                                         <button type="button" className="btn btn-ghost !rounded-full !px-5 !py-2.5 text-base backdrop-blur" onClick={() => document.getElementById('chat-input')?.focus()}>⌨️ Ask anything</button>
                                                         <button type="button" className="btn btn-ghost !rounded-full backdrop-blur" onClick={() => sendChat(null, `Continue my project ${project?.title || ""} — where did we leave off and what is next?`)}>▶ Continue my project</button>
                                                         <button type="button" className="btn btn-ghost !rounded-full backdrop-blur" onClick={() => openTool('organize')}>📅 Plan my day</button>
+                                                        </div>
                                                     </div>
                                                     <p className="mx-auto mt-3 w-fit rounded-full border border-amber-300/40 bg-black/60 px-4 py-1.5 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
                                                 </div>
@@ -1508,6 +1712,7 @@ export default function Page() {
                                             <p className="text-sm text-amber-100">{listening ? '🎙 Thoth is listening…' : speaking ? '🗣 Thoth is speaking…' : '𓂀 Thoth is with you — speak when ready.'}</p>
                                         </div>
                                     )}
+                                    {voiceNotice && chat.length > 0 && <p className="rounded-2xl border border-amber-300/40 bg-amber-300/10 px-4 py-3 text-sm text-amber-100" role="status">{voiceNotice}</p>}
                                     {chat.map((m, i) => (
                                         <div key={i} className={`flex gap-3 ${m.role === 'thoth' ? '' : 'flex-row-reverse'}`}>
                                             {m.role === 'thoth' && <ThothMark size={36} className="mt-1 shrink-0" />}
@@ -1571,11 +1776,11 @@ export default function Page() {
                                 <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
                                     <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
                                     <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={agentOn ? "Give Thoth a task…" : "Ask Thoth…"} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
-                                    <button type="button" className="btn btn-ghost shrink-0 !px-3" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
+                                    <button type="button" data-no-auto-greet className="btn btn-gold shrink-0 !min-h-[52px] !rounded-full !px-5 text-base font-bold" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
                                     <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
                                 </form>
                                 <p className="mx-auto mt-2 w-full max-w-3xl text-center text-xs text-stone-500">
-                                    Type or tap Talk. With voice on, Thoth speaks his answer aloud. · Free plan: {Math.min(usage.count, FREE_DAILY_LIMIT)} of {FREE_DAILY_LIMIT} messages today
+                                    Tap the gold Talk button and speak, or type. Thoth answers out loud. · Free plan: {Math.min(usage.count, FREE_DAILY_LIMIT)} of {FREE_DAILY_LIMIT} messages today
                                     {usage.count >= FREE_DAILY_LIMIT ? <> — demo replies keep flowing for now; <button type="button" className="font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => setView('pricing')}>see Scribe for unlimited</button></> : null}
                                 </p>
                             </div>
@@ -1613,6 +1818,13 @@ export default function Page() {
                                 )}
                             </div>
                         </div>
+                    )}
+                    {view === 'vault' && (
+                        <VaultPanel
+                            account={account}
+                            getToken={() => accountTokenRef.current}
+                            onNeedSignIn={() => setSidebarOpen(true)}
+                        />
                     )}
                     {view === 'signup' && (
                         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
