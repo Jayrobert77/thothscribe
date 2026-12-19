@@ -3,8 +3,8 @@
 // with tool trace. Auth header is forwarded; no new powers.
 export async function POST(request){
  let body; try{body=await request.json();}catch{return Response.json({error:'Invalid JSON.'},{status:400});}
- const message=String(body?.message||'').slice(0,4000);
- if(!message) return Response.json({error:'message required.'},{status:400});
+ const message=String(body?.message||body?.prompt||'').slice(0,4000);
+ if(!message) return Response.json({error:'message or prompt required.'},{status:400});
  const enc=new TextEncoder();
  const stream=new ReadableStream({async start(c){
   const send=(o)=>c.enqueue(enc.encode(`data: ${JSON.stringify(o)}\n\n`));
