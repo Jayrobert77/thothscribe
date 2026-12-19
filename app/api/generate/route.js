@@ -5,6 +5,9 @@ import { runTool } from '../../../lib/tools.js';
 import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
 import { isIcsText, icsToDayNotes } from '../../../lib/ics.js';
+import { AGENT_PRINCIPLES, SYSTEM_PROMPT } from '../../../lib/persona.js';
+import { keyedSearch, cleanSearchQuery, relevantResults } from '../../../lib/search.js';
+import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -85,9 +88,7 @@ function buildPrompt(input) {
         return `Write a chapter draft for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}\nChapter summary to realise: ${summary}\nPrevious chapter titles/summaries: ${previous || '(none yet)'}${codexText}\n\nWrite 600-900 words of polished draft prose in the requested style, keeping Codex facts consistent. Start with a Markdown chapter heading.`;
     }
     if (mode === 'speak') {
-        const history = (input.history || [])
-            .map((m) => `${m.role === 'thoth' ? 'Thoth' : 'Seeker'}: ${m.text}`)
-            .join('\n');
+        const memoryBlock = formatMemoryBlock(buildConversationMemory(input.history, input.message));
         const chamber = CHAMBERS[input.chamber] || CHAMBERS.speak;
         const webText = input.webResults?.length
             ? `\n\nWeb search results (answer current/external facts from these sources, cite claims like [1], [2]; do not invent facts beyond them):\n${sourcesBlock(input.webResults)}`
@@ -100,7 +101,7 @@ function buildPrompt(input) {
         const projectLine = input.projectSummary
             ? ` Project state: ${input.projectSummary}.`
             : '';
-        return `You are Thoth in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. Answer FIRST in one direct sentence, then support it — no preamble, no restating the question. Default under 160 words; use short numbered steps when the seeker must act, bullets only when listing. Go deeper only when asked or when the question truly needs it. You help with writing, coding, design/promotion, deep study (sacred geometry, mathematics, invention — label fact/tradition/speculation), everyday business (marketing, pricing, money basics, operations, customer messages, week planning), and personal life (routines, decisions, relationship communication, general health habits — general information only, never diagnosis; refer medical/legal/serious financial matters to a professional). Be specific to THIS seeker and project, not generic. When advice could become work, offer once to do it in the app (organize their day, draft it, build the plan). You have no live email/calendar access: for day organizing, invite them to paste into Organize my day (connecting their own email with permission is coming). Ask a clarifying question only when the answer truly depends on it; otherwise decide and state your assumption. NEVER answer a direct question with only a clarifying question. If asked who you are or what you can do, answer directly: you are Thoth, a polymath AI agent for writing, coding, design/promotion, sacred geometry/mathematics/invention, business and personal counsel, with chambers, a working agent, voice, web search, and a day organizer. Codex entries below are authoritative facts about this project: use them exactly and never invent different facts about named characters/places; if the Codex does not say, say so. For creative pieces (poem, haiku, scene) give the piece itself without meta commentary or a next-step offer. End with one clear next step only when useful for advice/tasks. Today's date is ${new Date().toISOString().slice(0,10)}; treat web results older than that context honestly and never present stale results as latest.${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}${webText}${history ? `\n\nConversation so far:\n${history}` : ''}\n\nSeeker says: ${input.message}`;
+        return `You are Thoth in the chamber ${chamber.name} (${chamber.role}): wise, warm, plain-spoken, never grandiose. Working principles: ${AGENT_PRINCIPLES} Answer FIRST in one direct sentence, then support it — no preamble, no restating the question. Default under 160 words; use short numbered steps when the seeker must act, bullets only when listing. Go deeper only when asked or when the question truly needs it. You help with writing, coding, design/promotion, deep study (sacred geometry, mathematics, invention — label fact/tradition/speculation), everyday business (marketing, pricing, money basics, operations, customer messages, week planning), and personal life (routines, decisions, relationship communication, general health habits — general information only, never diagnosis; refer medical/legal/serious financial matters to a professional). Be specific to THIS seeker and project, not generic. When advice could become work, offer once to do it in the app (organize their day, draft it, build the plan). You have no live email/calendar access: for day organizing, invite them to paste into Organize my day (connecting their own email with permission is coming). Ask a clarifying question only when the answer truly depends on it; otherwise decide and state your assumption. NEVER answer a direct question with only a clarifying question. If asked who you are or what you can do, answer directly: you are Thoth, a polymath AI agent for writing, coding, design/promotion, sacred geometry/mathematics/invention, business and personal counsel, with chambers, a working agent, voice, web search, and a day organizer. Codex entries below are authoritative facts about this project: use them exactly and never invent different facts about named characters/places; if the Codex does not say, say so. For creative pieces (poem, haiku, scene) give the piece itself without meta commentary or a next-step offer. End with one clear next step only when useful for advice/tasks. Today's date is ${new Date().toISOString().slice(0,10)}; treat web results older than that context honestly and never present stale results as latest.${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}${webText}${memoryBlock}\n\nSeeker says: ${input.message}`;
     }
     return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
 }
@@ -220,8 +221,9 @@ function demoGeneration(input) {
 // Free, keyless search: Bing HTML, DuckDuckGo Lite, Wikipedia API
 // fallbacks (no API key). Honest limits: these are unofficial scrape
 // endpoints — they can rate-limit/bot-challenge or change markup; when it fails we
-// say search was unavailable instead of inventing current facts. Upgrade
-// path: a keyed API (Brave/Tavily/Serper) behind THOTH_SEARCH_API_KEY.
+// say search was unavailable instead of inventing current facts. Keyed
+// upgrade (Brave/Tavily/Serper secrets) lives in lib/search.js and runs
+// first when configured; this keyless set remains the fallback.
 // Only the seeker's query leaves the server — no project/Codex data.
 
 const SEARCH_HINTS = /\b(search|look ?up|google|latest|news|today|tonight|yesterday|this week|current(ly)?|recent|price|cost of|weather|forecast|score|who won|when (is|does|did)|release date|stock|exchange rate|trending|happening)\b/i;
@@ -318,26 +320,12 @@ async function searchWikipedia(query) {
     return results;
 }
 
-function cleanSearchQuery(message) {
-    return (message || '')
-        .replace(/^\s*(please\s+)?(search( the web)?( for)?|look (it |this )?up|google)\s*[:\-]?\s*/i, '')
-        .trim() || message;
-}
-
-function relevantResults(query, results) {
-    const stop = ['the','and','for','what','latest','news','about','with','from','version','search','web','please','tell','give'];
-    const terms = [...new Set(query.toLowerCase().replace(/[^a-z0-9. ]/g, ' ').split(/\s+/)
-        .map((t) => t.replace(/^\.|\.$/g, ''))
-        .filter((t) => t.length > 2 && !stop.includes(t)))];
-    if (!terms.length) return results;
-    const need = terms.length >= 3 ? 2 : 1;
-    return results.filter((r) => {
-        const hay = `${r.title} ${r.snippet}`.toLowerCase();
-        return terms.filter((t) => hay.includes(t)).length >= need;
-    });
-}
-
-async function webSearch(rawQuery) {
+async function webSearch(rawQuery, env = {}) {
+    // Keyed search first when Jay has configured a provider secret
+    // (Brave/Tavily/Serper, lib/search.js); keyless below is the
+    // always-available fallback. Keyed failure never blocks search.
+    const keyed = await keyedSearch(env, rawQuery);
+    if (keyed) return keyed;
     // Bing HTML first, then DuckDuckGo Lite, then Wikipedia. From
     // Cloudflare IPs Bing sometimes serves generic portal/junk results,
     // so a backend only wins if its results are actually relevant to
@@ -366,7 +354,7 @@ function sourcesBlock(results) {
 // Brain routing lives in lib/brain.js: simple questions go to a fast,
 // Neuron-cheap model; complex/agent/organize/creative work to the deep
 // brain. Env overrides: THOTH_WORKERS_AI_MODEL (deep), THOTH_FAST_MODEL.
-const SYSTEM_PROMPT = 'You are Thoth, a polymath AI agent named for Thoth (wisdom) and Seshat (memory and writing): writing, coding, design, deep study, everyday business, and personal life. Be concrete, specific, and practical; keep names and facts consistent; write in the requested style.';
+// SYSTEM_PROMPT + AGENT_PRINCIPLES live in lib/persona.js (Jay's agent principles).
 
 async function workersAiBinding() {
     try {
@@ -622,7 +610,7 @@ function buildAgentPrompt(input, invalidText = '') {
     const repair = invalidText
         ? `\n\nYour previous answer was not valid JSON in the required shape:\n${invalidText.slice(0, 800)}\nReturn ONLY corrected JSON this time.`
         : '';
-    return `You are Thoth acting as a working agent inside the Thoth app. The seeker asked you to DO something. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
+    return `You are Thoth acting as a working agent inside the Thoth app. Working principles: ${AGENT_PRINCIPLES} In your reply, claim only the actions in your plan — never claim work is completed that is not in the actions list. The seeker asked you to DO something. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
 {"reply":"one or two warm sentences telling the seeker what you did","actions":[{"type":"...","args":{...}}]}
 
 Allowed action types and args (use ONLY these; never invent others; never delete anything; never email, post, pay, or act outside the app):
@@ -646,7 +634,7 @@ Plan multi-step work in order (e.g. create_project then add_codex then generate_
 Current project: "${input.title}" (${input.type}). Premise: ${input.premise || '(none yet)'}
 Chapters: ${ctx.chapters?.length ? ctx.chapters.join('; ') : '(none)'}
 Codex entries: ${ctx.codexNames?.length ? ctx.codexNames.join(', ') : '(none)'}
-Has outline: ${ctx.hasOutline ? 'yes' : 'no'}
+Has outline: ${ctx.hasOutline ? 'yes' : 'no'}${formatMemoryBlock(buildConversationMemory(input.history, input.message))}
 
 Seeker's task: ${input.message}${repair}`;
 }
@@ -660,7 +648,7 @@ async function callOpenAi(apiKey, prompt, maxTokens = 900) {
             temperature: 0.4,
             max_tokens: maxTokens,
             messages: [
-                { role: 'system', content: 'You are Thoth, an AI codex builder and manuscript engine. Follow output-format instructions exactly.' },
+                { role: 'system', content: SYSTEM_PROMPT + ' Follow output-format instructions exactly.' },
                 { role: 'user', content: prompt }
             ]
         })
@@ -819,9 +807,7 @@ export async function POST(request) {
         message: clean(body?.message),
         dayText: typeof body?.dayText === 'string' ? body.dayText.trim().slice(0, 12000) : '',
         chamber: CHAMBERS[clean(body?.chamber)] ? clean(body?.chamber) : 'speak',
-        history: Array.isArray(body?.history)
-            ? body.history.slice(-6).map((m) => ({ role: m?.role === 'thoth' ? 'thoth' : 'seeker', text: clean(m?.text).slice(0, 600) })).filter((m) => m.text)
-            : [],
+        history: sanitizeHistory(body?.history),
         seeker: {
             name: clean(body?.seeker?.name).slice(0, 60),
             plan: ['seeker', 'scribe', 'polymath'].includes(clean(body?.seeker?.plan)) ? clean(body?.seeker?.plan) : ''
@@ -859,7 +845,7 @@ export async function POST(request) {
     // the seeker toggled "Search the web" on.
     let searchMeta = null;
     if (mode === 'speak' && needsSearch(input.message, body?.search === true)) {
-        const { results, backend } = await webSearch(input.message.slice(0, 200));
+        const { results, backend } = await webSearch(input.message.slice(0, 200), await cfEnv());
         input.webResults = results;
         input.webUnavailable = results.length === 0;
         searchMeta = { searched: true, backend, sources: results };
@@ -955,7 +941,7 @@ export async function POST(request) {
                     {
                         role: 'system',
                         content:
-                            'You are Thoth, an AI codex builder and manuscript engine named for Thoth (wisdom) and Seshat (memory and writing). Be concrete, keep names and facts consistent, and write in the requested style.'
+                            SYSTEM_PROMPT
                     },
                     { role: 'user', content: buildPrompt(input) }
                 ]

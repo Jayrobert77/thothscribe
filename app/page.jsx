@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LogoStamp } from '../components/logo-stamp';
 import { ThothMark } from '../components/thoth-mark';
+import { TalkingAvatar } from '../components/talking-avatar.jsx';
+import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
@@ -225,6 +227,8 @@ export default function Page() {
     const [signupErrors, setSignupErrors] = useState({});
     const [signupDone, setSignupDone] = useState(null);
     const audioRef = useRef(null);
+    // Live voice level for the talking avatar's beak (analyser-fed).
+    const mouthRef = useRef({ level: 0, at: 0 });
     const [listening, setListening] = useState(false);
     const [converseOn, setConverseOn] = useState(false);
     const [speaking, setSpeaking] = useState(false);
@@ -641,6 +645,41 @@ export default function Page() {
         if (text) updateProject({ alchemist: { ...a, output: text } });
     }
 
+    // Feed the talking avatar from a WebAudio node: RMS level -> mouthRef.
+    // Returns a stop function. Never throws into the voice path.
+    function feedAvatarAnalyser(ctx, node) {
+        try {
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 512;
+            analyser.smoothingTimeConstant = 0.55;
+            node.connect(analyser);
+            const buf = new Uint8Array(analyser.fftSize);
+            let raf = 0;
+            const tick = () => {
+                analyser.getByteTimeDomainData(buf);
+                mouthRef.current = { level: rmsLevel(buf), at: performance.now() };
+                raf = requestAnimationFrame(tick);
+            };
+            tick();
+            return () => { cancelAnimationFrame(raf); mouthRef.current = { level: 0, at: 0 }; };
+        } catch { return () => {}; }
+    }
+
+    // Route a plain <audio> element through an analyser for the avatar.
+    // Same-origin/blob audio only; on any failure the avatar's syllable
+    // fallback carries the beak instead.
+    function feedAvatarFromAudioElement(audio) {
+        try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            const ctx = new AC();
+            const srcNode = ctx.createMediaElementSource(audio);
+            srcNode.connect(ctx.destination);
+            const stop = feedAvatarAnalyser(ctx, srcNode);
+            ctx.resume().catch(() => {});
+            return () => { stop(); ctx.close().catch(() => {}); };
+        } catch { return () => {}; }
+    }
+
     function browserSpeak(cleanText) {
         return new Promise((resolve) => {
             if (!window.speechSynthesis) { resolve(); return; }
@@ -651,8 +690,9 @@ export default function Page() {
             const voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
             const deep = voices.find((v) => /male|david|daniel|george|arthur|brian/i.test(v.name)) || voices[0];
             if (deep) utter.voice = deep;
-            utter.onend = () => resolve();
-            utter.onerror = () => resolve();
+            utter.onboundary = () => { mouthRef.current = { level: 0.16 + Math.random() * 0.14, at: performance.now() }; };
+            utter.onend = () => { mouthRef.current = { level: 0, at: 0 }; resolve(); };
+            utter.onerror = () => { mouthRef.current = { level: 0, at: 0 }; resolve(); };
             window.speechSynthesis.speak(utter);
         });
     }
@@ -694,14 +734,15 @@ export default function Page() {
                 src.connect(bass); bass.connect(presence); presence.connect(top); top.connect(comp);
                 comp.connect(dry); dry.connect(ctx.destination);
                 comp.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
-                audioRef.current = { pause: () => { try { src.stop(); } catch { /* done */ } ctx.close().catch(() => {}); } };
+                const stopAvatar = feedAvatarAnalyser(ctx, comp);
+                audioRef.current = { pause: () => { stopAvatar(); try { src.stop(); } catch { /* done */ } ctx.close().catch(() => {}); } };
                 await new Promise((resolve) => { src.onended = resolve; src.start(); });
+                stopAvatar();
                 await ctx.close().catch(() => {});
             } catch {
                 const audio = new Audio(URL.createObjectURL(blob));
-                audioRef.current = audio;
-                await audio.play();
-                await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; });
+                const stopAvatar = feedAvatarFromAudioElement(audio);
+                await playAudioElement(audio, stopAvatar);
             }
         } catch {
             setSpeaking(true);
@@ -724,13 +765,26 @@ export default function Page() {
     // Pre-rendered greeting in Thoth's cloned video voice (YourTTS zero-shot
     // from Jay's reference video, mastered to its ~93 Hz pitch). Falls back
     // to the live server voice if the file cannot play.
+    // Play a plain <audio> element; voice-off pause must stop the avatar
+    // analyser feed AND resolve, or its RAF keeps writing mouth level 0
+    // over the next reply's feed (beak frozen while speaking).
+    async function playAudioElement(audio, stopAvatar) {
+        let resolveDone;
+        const done = new Promise((resolve) => { resolveDone = resolve; });
+        audio.onended = resolveDone;
+        audio.onerror = resolveDone;
+        audioRef.current = { pause: () => { stopAvatar(); try { audio.pause(); } catch { /* done */ } resolveDone(); } };
+        await audio.play();
+        await done;
+        stopAvatar();
+    }
+
     async function playClonedGreeting() {
         setSpeaking(true);
         try {
             const audio = new Audio('/audio/thoth-greeting.mp3');
-            audioRef.current = audio;
-            await audio.play();
-            await new Promise((resolve) => { audio.onended = resolve; audio.onerror = resolve; });
+            const stopAvatar = feedAvatarFromAudioElement(audio);
+            await playAudioElement(audio, stopAvatar);
         } catch {
             await speakAloud(greetingText(), true);
         } finally {
@@ -1113,7 +1167,7 @@ export default function Page() {
         e?.preventDefault();
         const message = (preset || chatInput).trim();
         if (!message || busy) return;
-        const history = chat.slice(-8);
+        const history = chat.slice(-60).map((m) => ({ role: m.role, text: (m.text || '').slice(0, 1200) }));
         setUsage((prev) => {
             const today = new Date().toISOString().slice(0, 10);
             const next = prev.date === today ? { date: today, count: prev.count + 1 } : { date: today, count: 1 };
@@ -1398,7 +1452,7 @@ export default function Page() {
                 <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
                     <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : '✍️ Studio'}</p>
-                    <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); } }} aria-pressed={voiceOn}>
+                    <button type="button" className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { setVoiceOn((v) => !v); if (voiceOn) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } }} aria-pressed={voiceOn}>
                         {voiceOn ? "🔊 Voice: On" : "🔇 Voice: Off"}
                     </button>
                     <button type="button" className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Thoth speaking… tap to stop" : "⏹ End conversation") : "🗣 Converse with Thoth"}</button>
@@ -1408,19 +1462,23 @@ export default function Page() {
                             <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8" aria-live="polite">
                                 <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
                                     {chat.length === 0 && (
-                                        <div className="flex flex-col items-center pt-4 text-center sm:pt-10">
-                                            <video src="/videos/thoth-living.mp4" poster="/images/poster-thoth-living.jpg" autoPlay muted loop playsInline preload="metadata" className="aspect-[3/2] w-full max-w-[420px] rounded-3xl border border-amber-300/40 bg-black object-cover shadow-[0_0_44px_rgba(231,196,118,0.35)]" aria-label="Thoth, your living Codex — gesturing as he speaks" />
-                                            <p className="mt-2 text-xs uppercase tracking-[0.25em] text-amber-200/80">THOTH AI · Your Living Codex Awaits</p>
-                                            <h1 className="mt-5 !text-4xl text-amber-50 sm:!text-5xl">I am Thoth.</h1>
-                                            <p className="mt-3 max-w-xl text-stone-300">{greetingText()}</p>
-                                            <div className="mt-4 flex flex-wrap justify-center gap-2" aria-label="Suggested next actions">
-                                                <button type="button" className="btn btn-gold !rounded-full" onClick={() => sendChat(null, `Continue my project ${project?.title || ""} — where did we leave off and what is next?`)}>▶ Continue my project</button>
-                                                <button type="button" className="btn btn-ghost !rounded-full" onClick={() => openTool('organize')}>📅 Plan my day</button>
-                                                <button type="button" className="btn btn-ghost !rounded-full" onClick={() => sendChat(null, "Create something new with me — surprise me with an idea")}>✨ Create something</button>
-                                                <button type="button" className="btn btn-ghost !rounded-full" onClick={toggleConverse}>🗣 Talk with Thoth</button>
-                                            </div>
+                                        <div className="flex flex-col items-center text-center">
+                                            <section className="thoth-stage -mx-4 -mt-6 w-[calc(100%+2rem)] max-w-none sm:-mx-8 sm:w-[calc(100%+4rem)]" aria-label="Thoth — ask him anything">
+                                                <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="stage" />
+                                                <div className="thoth-stage-overlay">
+                                                    <p className="text-[11px] uppercase tracking-[0.3em] text-amber-200/90">THOTH AI · Your Living Codex Awaits</p>
+                                                    <h1 className="mt-1 !text-3xl text-amber-50 sm:!text-5xl">I am Thoth. Ask me anything.</h1>
+                                                    <p className="mx-auto mt-1 max-w-xl text-sm text-stone-200">{greetingText()}</p>
+                                                    <div className="mt-3 flex flex-wrap justify-center gap-2" aria-label="Talk to Thoth">
+                                                        <button type="button" className="btn btn-gold !rounded-full !px-5 !py-2.5 text-base" onClick={toggleConverse}>{converseOn ? '⏹ End conversation' : '🗣 Talk with Thoth'}</button>
+                                                        <button type="button" className="btn btn-ghost !rounded-full !px-5 !py-2.5 text-base backdrop-blur" onClick={() => document.getElementById('chat-input')?.focus()}>⌨️ Ask anything</button>
+                                                        <button type="button" className="btn btn-ghost !rounded-full backdrop-blur" onClick={() => sendChat(null, `Continue my project ${project?.title || ""} — where did we leave off and what is next?`)}>▶ Continue my project</button>
+                                                        <button type="button" className="btn btn-ghost !rounded-full backdrop-blur" onClick={() => openTool('organize')}>📅 Plan my day</button>
+                                                    </div>
+                                                    <p className="mx-auto mt-3 w-fit rounded-full border border-amber-300/40 bg-black/60 px-4 py-1.5 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
+                                                </div>
+                                            </section>
                                             <p className="mt-3 max-w-xl text-stone-300">Speak, and I will answer — about your writing, your business, your personal goals, your code and design, sacred geometry, or the deep questions underneath them all. Ask for advice, or give me a task and I will get it done. Pick a chamber in the menu, or just ask.</p>
-                                            <p className="mt-4 rounded-full border border-amber-300/40 bg-amber-300/10 px-4 py-2 text-sm text-amber-100">{activeChamber.icon} {activeChamber.name} — {activeChamber.desc}</p>
                                             {!registered && <button type="button" className="btn btn-gold mt-5" onClick={() => openSignup('seeker')}>𓂀 Join Thoth — sign up with email &amp; phone</button>}
                                             <div className="mt-6 flex flex-wrap justify-center gap-2" aria-label="Starter questions">
                                                 {activeChamber.starters.map((q) => (
@@ -1445,7 +1503,7 @@ export default function Page() {
                                     )}
                                     {chat.length > 0 && (speaking || converseOn) && (
                                         <div className="flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-black/40 p-2">
-                                            <video src="/videos/thoth-living.mp4" poster="/images/poster-thoth-living.jpg" autoPlay muted loop playsInline className="h-16 w-24 shrink-0 rounded-xl object-cover" aria-label="Thoth speaking" />
+                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="bar" />
                                             <p className="text-sm text-amber-100">{listening ? '🎙 Thoth is listening…' : speaking ? '🗣 Thoth is speaking…' : '𓂀 Thoth is with you — speak when ready.'}</p>
                                         </div>
                                     )}
@@ -1664,7 +1722,7 @@ export default function Page() {
                                     </section>
                                 )}
                                 <div className="mt-10 flex flex-col items-center gap-2"><LogoStamp size={72} /><p className="text-[11px] uppercase tracking-[0.25em] text-stone-500">Keeper of the Codex</p></div>
-                                <p className="mt-8 max-w-2xl text-center text-xs text-stone-500">Honest note: Thoth is in demo mode until the live AI key is set on the server, and projects save in this browser until accounts and cloud saving arrive with Scribe. Prices shown are the planned launch prices.</p>
+                                <p className="mt-8 max-w-2xl text-center text-xs text-stone-500">Honest note: Seeker is free today with a live brain, free account, and cloud saving. Scribe and Polymath are pre-subscription — checkout is not live yet, no card is taken, and nothing is charged. Prices shown are the planned launch prices.</p>
                             </div>
                         </div>
                     )}

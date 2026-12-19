@@ -4,7 +4,7 @@
 
 @theme {
     --color-primary: #2bdcd2;
-    --color-primary-content: #0b1026;
+    --color-primary-content: #07080d;
     --color-gold: #e7c476;
     --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
     --font-display: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
@@ -67,7 +67,7 @@
         @apply rounded-2xl border border-white/10 bg-white/[0.04] p-5 sm:p-6 shadow-[0_10px_40px_rgba(0,0,0,0.35)];
     }
     .field {
-        @apply min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0e1430] px-3.5 py-3 text-base text-stone-100 placeholder:text-stone-500 focus:border-teal-300/70 focus:outline-none focus:ring-2 focus:ring-teal-300/25;
+        @apply min-h-[44px] w-full rounded-xl border border-white/15 bg-[#101118] px-3.5 py-3 text-base text-stone-100 placeholder:text-stone-500 focus:border-teal-300/70 focus:outline-none focus:ring-2 focus:ring-teal-300/25;
     }
     .tap-link {
         @apply inline-flex min-h-[44px] cursor-pointer items-center px-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 rounded;
@@ -146,3 +146,71 @@
 .streaming-caret{display:inline-block;width:8px;height:1em;margin-left:2px;vertical-align:text-bottom;background:linear-gradient(180deg,#f6d98a,#d4a437);border-radius:2px;box-shadow:0 0 8px rgba(246,217,138,.8);animation:thoth-caret 0.9s ease-in-out infinite}
 @keyframes thoth-caret{0%,100%{opacity:1}50%{opacity:.25}}
 @media (prefers-reduced-motion: reduce){.streaming-caret{animation:none}}
+
+/* === Market-standard polish (2026-12-16): black & gold identity === */
+@layer base {
+  body {
+    background:
+      radial-gradient(1100px 520px at 85% -10%, rgba(231,196,118,.14), transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, rgba(43,220,210,.07), transparent 55%),
+      linear-gradient(180deg,#07080d 0%,#0a0b12 55%,#06070b 100%);
+    color:#f5f1e8; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+  }
+  ::selection{background:#e7c476;color:#171106}
+  *{scrollbar-width:thin;scrollbar-color:rgba(231,196,118,.35) transparent}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:rgba(231,196,118,.30);border-radius:99px}
+}
+@layer components {
+  .card{border-color:rgba(231,196,118,.16);background:linear-gradient(160deg,rgba(255,255,255,.055),rgba(255,255,255,.02));backdrop-filter:blur(14px);border-radius:1.25rem}
+  .btn{box-shadow:0 6px 24px rgba(0,0,0,.35);transition:transform .15s ease,background .15s ease,box-shadow .15s ease}
+  .btn:hover{transform:translateY(-1px)}
+  .btn:active{transform:translateY(0) scale(.985)}
+  .btn-gold{background:linear-gradient(135deg,#f3d894,#e7c476 45%,#c9a24f);box-shadow:0 8px 28px rgba(231,196,118,.28)}
+  .field{background:rgba(10,12,20,.72);border-color:rgba(231,196,118,.18);border-radius:1rem}
+  .field:focus{border-color:rgba(231,196,118,.65);box-shadow:0 0 0 3px rgba(231,196,118,.18)}
+}
+@media (prefers-reduced-motion: reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* Talking avatar — beak/jaw lip-sync driven by --mouth (0..1) from the
+   live TTS analyser (components/talking-avatar.jsx). Idle = living video;
+   speaking = locked poster framing so the beak overlay stays on his face. */
+.talking-avatar{--mouth:0;position:relative;overflow:hidden;background:#000;border:1px solid rgba(231,196,118,.4)}
+.talking-avatar-hero{width:100%;max-width:420px;aspect-ratio:3/2;border-radius:1.5rem;box-shadow:0 0 calc(30px + var(--mouth)*46px) rgba(231,196,118,calc(.28 + var(--mouth)*.4))}
+.talking-avatar-bar{width:6rem;height:4rem;flex-shrink:0;border-radius:.75rem}
+.talking-avatar-video,.talking-avatar-still,.talking-avatar-beak,.talking-avatar-ring{position:absolute;inset:0;width:100%;height:100%}
+.talking-avatar-video{object-fit:cover}
+.talking-avatar-still{object-fit:cover;opacity:0;transition:opacity .35s ease;transform:scale(calc(1.015 + var(--mouth)*.014)) translateY(calc(var(--mouth)*2.5px))}
+.talking-avatar[data-speaking="true"] .talking-avatar-still{opacity:1}
+.talking-avatar-beak{opacity:0;transition:opacity .3s ease;pointer-events:none}
+.talking-avatar[data-speaking="true"] .talking-avatar-beak{opacity:1}
+.talking-avatar-jaw{transform-box:view-box;transform-origin:50.7% 27.7%;transform:rotate(calc(var(--mouth)*3.5deg)) translateY(calc(var(--mouth)*.45%))}
+.talking-avatar-seam{opacity:calc(var(--mouth)*.4);transform-box:view-box;transform-origin:50.7% 36.7%;transform:scaleY(calc(.25 + var(--mouth)*1.15))}
+.talking-avatar-ring{border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 calc(1px + var(--mouth)*2px) rgba(246,217,138,calc(.12 + var(--mouth)*.5)),inset 0 0 calc(18px + var(--mouth)*42px) rgba(231,196,118,calc(var(--mouth)*.35))}
+.talking-avatar-status{position:absolute;left:.6rem;bottom:.6rem;display:flex;align-items:center;gap:.5rem;padding:.32rem .7rem;border-radius:999px;background:rgba(5,5,10,.72);border:1px solid rgba(231,196,118,.45);color:#fbeecb;font-size:.8rem;font-weight:600;backdrop-filter:blur(4px)}
+.talking-avatar-bar .talking-avatar-status{display:none}
+.talking-avatar-bars{display:inline-flex;align-items:center;gap:2.5px;height:14px}
+.talking-avatar-bars i{width:3px;border-radius:2px;background:linear-gradient(180deg,#f6d98a,#d4a437);height:14px;transform-origin:center}
+.talking-avatar-bars i:nth-child(1){transform:scaleY(calc(.18 + var(--mouth)*.55))}
+.talking-avatar-bars i:nth-child(2){transform:scaleY(calc(.18 + var(--mouth)*.9))}
+.talking-avatar-bars i:nth-child(3){transform:scaleY(calc(.18 + var(--mouth)*1))}
+.talking-avatar-bars i:nth-child(4){transform:scaleY(calc(.18 + var(--mouth)*.8))}
+.talking-avatar-bars i:nth-child(5){transform:scaleY(calc(.18 + var(--mouth)*.5))}
+@media (prefers-reduced-motion: reduce){.talking-avatar-still{transform:none}.talking-avatar-jaw{transform:rotate(calc(var(--mouth)*3deg))}}
+
+/* Full-screen clean stage (Jay 2026-12-18: just him talking, ask anything) */
+.talking-avatar-stage{width:100%;height:100%;border:0;border-radius:0;box-shadow:inset 0 0 calc(40px + var(--mouth)*70px) rgba(231,196,118,calc(.12 + var(--mouth)*.3))}
+.talking-avatar-stage .talking-avatar-video,.talking-avatar-stage .talking-avatar-still{object-position:center 18%}
+.talking-avatar-stage .talking-avatar-jaw{transform-origin:50.5% 41.6%}
+.talking-avatar-stage .talking-avatar-seam{transform-origin:50.5% 52.9%}
+.talking-avatar-stage .talking-avatar-status{left:50%;bottom:auto;top:1rem;transform:translateX(-50%)}
+.thoth-stage{position:relative;width:100%;height:min(84dvh,920px);min-height:580px;background:#000;overflow:hidden}
+@media (max-width:640px){.thoth-stage{height:calc(100dvh - 155px);min-height:540px}}
+.thoth-stage-overlay{position:absolute;inset:auto 0 0 0;z-index:3;padding:3.2rem 1rem .9rem;background:linear-gradient(180deg,transparent,rgba(0,0,0,.82) 42%,#000);text-align:center}
+.talking-avatar-stage{aspect-ratio:9/16;height:min(100%,177.78vw);width:auto;max-width:100%;margin-inline:auto}
+.thoth-stage{flex:none}
+.talking-avatar-stage{position:absolute;top:0;left:50%;transform:translateX(-50%);height:100%;width:auto;max-width:100%}
+@media (max-width:640px){.thoth-stage{height:min(calc(100dvh - 155px),177.78vw)}}
+.thoth-stage{width:calc(100% + 2rem);margin-inline:-1rem}
+@media (min-width:640px){.thoth-stage{width:calc(100% + 4rem);margin-inline:-2rem}}
+@media (max-width:640px){.thoth-stage-overlay{padding:2.4rem .75rem .7rem}.thoth-stage-overlay p:nth-of-type(2){display:none}}
