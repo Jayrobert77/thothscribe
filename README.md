@@ -63,3 +63,17 @@ The old Netlify files (`netlify.toml`, `netlify/`) are legacy and ignored by Clo
 3. Alchemist export to a new GitHub repository.
 4. Collaboration, comments, and DOCX/PDF/ePub export.
 5. Templates per project type and bring-your-own-API-key.
+
+## Live app
+
+https://thothscribe.masterjay7780.workers.dev
+
+## Copyright
+
+Copyright (c) 2026 Jeremiah Johnson (Jay). All rights reserved.
+
+Thoth is proprietary software. No part of this code, design, artwork, text,
+audio, video, name, or branding may be copied, modified, distributed, or
+used to create derivative works without the prior written permission of the
+copyright owner. Viewing this repository does not grant any license. See
+[LICENSE](LICENSE).

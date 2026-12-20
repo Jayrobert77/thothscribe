@@ -26,5 +26,7 @@
         "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
         "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
     },
-    "version": "0.2.0"
+    "version": "0.2.0",
+    "author": "Jeremiah Johnson (Jay)",
+    "license": "UNLICENSED"
 }
