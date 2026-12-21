@@ -17,6 +17,7 @@ import { needsWebSearch } from '../lib/search.js';
 import { classifySpecialty, routeForAgent } from '../lib/agent-council.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
+import { openingGreeting, OPENING_HEADLINE, OPENING_INTRO } from '../lib/greeting.js';
 import { greetingDecision, tapStartsOwnVoice, micErrorMessage, isFatalMicError, voiceInputPath, pickRecorderMime, shouldStopRecording, SPEECH_RMS_THRESHOLD } from '../lib/voice-start.js';
 
 const SAMPLE_INBOX = `From: Maria Chen <maria@brightpath.example>
@@ -44,7 +45,7 @@ const USAGE_KEY = 'thoth-usage-v1';
 const WAITLIST_KEY = 'thoth-waitlist-v1';
 const SIGNUP_KEY = 'thoth-signup-v1';
 const ACCOUNT_KEY = 'thoth-account-v1';
-const OWNER_ACCESS_KEY = 'thoth-owner-access-v1'; // scoped owner token only — never the owner key
+const OWNER_ACCESS_KEY = 'thoth-owner-access-v1'; // {email, expiresAt} only — the owner token itself is an HttpOnly cookie, never stored here
 const VOICE_KEY = 'thoth-voice-on-v1';
 const FREE_DAILY_LIMIT = 20;
 
@@ -265,13 +266,10 @@ export default function Page() {
     const [cloudChoice, setCloudChoice] = useState(false); // cloud copy awaits Load-vs-Keep choice
     const accountTokenRef = useRef('');
     const [ownerAccess, setOwnerAccess] = useState(null); // {email, expiresAt} verified owner-unlimited
-    const ownerTokenRef = useRef('');
-    // Session rides in an HttpOnly cookie (never readable by page JS);
-    // the custom header is the CSRF proof cookie-authenticated calls need.
-    const ownerHeaders = () => ({
-        'x-thoth-request': '1',
-        ...(ownerTokenRef.current ? { 'X-Thoth-Owner-Token': ownerTokenRef.current } : {})
-    });
+    // Session AND owner token ride in HttpOnly cookies (never readable
+    // by page JS); the custom header is the CSRF proof
+    // cookie-authenticated calls need.
+    const ownerHeaders = () => ({ 'x-thoth-request': '1' });
     const cloudReadyRef = useRef(false); // autosave only after sync direction is settled
     const pendingVaultRef = useRef(null);
     const firstSave = useRef(true);
@@ -304,11 +302,26 @@ export default function Page() {
             if (savedUsage && savedUsage.date === today) setUsage(savedUsage);
             else setUsage({ date: today, count: 0 });
         } catch { /* keep in-memory defaults */ }
+        // Owner rights restore: verify with the server (session cookie
+        // + owner cookie) instead of trusting local state. A legacy
+        // device still holding the token in localStorage presents it
+        // once; the server re-issues it as an HttpOnly cookie and we
+        // purge the stored copy. No one loses owner rights.
         try {
             const savedOwner = JSON.parse(localStorage.getItem(OWNER_ACCESS_KEY) || 'null');
-            if (savedOwner?.token && savedOwner.expiresAt > Date.now()) {
-                ownerTokenRef.current = savedOwner.token;
-                setOwnerAccess({ email: savedOwner.email, expiresAt: savedOwner.expiresAt });
+            if (savedOwner && savedOwner.expiresAt > Date.now()) {
+                fetch('/api/owner/session', {
+                    headers: { 'x-thoth-request': '1', ...(savedOwner.token ? { 'X-Thoth-Owner-Token': savedOwner.token } : {}) }
+                }).then((res) => res.json().catch(() => ({}))).then((data) => {
+                    if (data?.ok && data.owner) {
+                        setOwnerAccess({ email: data.email, expiresAt: data.expiresAt });
+                        try { localStorage.setItem(OWNER_ACCESS_KEY, JSON.stringify({ email: data.email, expiresAt: data.expiresAt })); } catch { /* ignore */ }
+                    } else {
+                        try { localStorage.removeItem(OWNER_ACCESS_KEY); } catch { /* ignore */ }
+                    }
+                }).catch(() => { /* offline: owner door re-verifies next load */ });
+            } else if (savedOwner) {
+                try { localStorage.removeItem(OWNER_ACCESS_KEY); } catch { /* ignore */ }
             }
         } catch { /* owner door stays closed */ }
         try {
@@ -420,7 +433,7 @@ export default function Page() {
             const data = await accountApi({ action: mode, name: authForm.name, email: authForm.email, password: authForm.password }, '');
             rememberAccount(null); // session cookie set by the server
             setAccount(data.profile);
-            setTimeout(() => speakAloud(`Welcome${data.profile?.name ? ', ' + data.profile.name : ''}. I am Thoth — ready for whatever you need. What shall we create?`, true), 400);
+            setTimeout(() => speakAloud(openingGreeting({ name: data.profile?.name || '' }), true), 400);
             setAuthForm({ name: '', email: '', password: '' });
             if (mode === 'register' || !data.cloudSavedAt) {
                 cloudReadyRef.current = true;
@@ -456,8 +469,7 @@ export default function Page() {
         pendingVaultRef.current = null;
         setCloudChoice(false);
         setAccount(null);
-        ownerTokenRef.current = '';
-        setOwnerAccess(null);
+        setOwnerAccess(null); // server clears session + owner cookies on logout
         try { localStorage.removeItem(ACCOUNT_KEY); localStorage.removeItem(OWNER_ACCESS_KEY); } catch { /* ignore */ }
         setCloudStatus('Signed out. Your work stays in this browser and in your cloud copy.');
     }
@@ -472,10 +484,11 @@ export default function Page() {
                 body: JSON.stringify({ ownerKey })
             });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.ok || !data.ownerToken) throw new Error(data.error || 'Owner rights could not be activated.');
-            ownerTokenRef.current = data.ownerToken;
+            if (!res.ok || !data.ok) throw new Error(data.error || 'Owner rights could not be activated.');
+            // Token itself is set by the server as an HttpOnly cookie;
+            // only non-secret status is kept on the device.
             setOwnerAccess({ email: data.email, expiresAt: data.expiresAt });
-            try { localStorage.setItem(OWNER_ACCESS_KEY, JSON.stringify({ token: data.ownerToken, email: data.email, expiresAt: data.expiresAt })); } catch { /* ignore */ }
+            try { localStorage.setItem(OWNER_ACCESS_KEY, JSON.stringify({ email: data.email, expiresAt: data.expiresAt })); } catch { /* ignore */ }
             setNotice('👑 Owner rights active — unlimited, no subscription. Welcome home, Jay.');
         } catch (e) {
             setError(e.message || 'Owner rights could not be activated.');
@@ -869,56 +882,36 @@ export default function Page() {
     }
 
     function greetingText() {
-        const name = account?.name || registered?.name || '';
-        const isOwner = /jay/i.test(name) || /masterjay/i.test(account?.email || '');
-        const hour = new Date().getHours();
-        const when = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
-        const who = isOwner ? ', Jay — welcome home, Keeper' : name ? `, ${name}` : '';
-        const last = project?.title && project.title !== 'The Thirteenth Wisdom' ? ` Last we worked on “${project.title}.”` : '';
-        return `${when}${who}. I am Thoth, and I am ready for whatever you need — writing, business, personal counsel, code, design, or a task done for you.${last} What shall we create?`;
+        // Jay 2026-12-20: open with hello + how are you + introduce
+        // himself. Use the name only if he actually knows it (signed in
+        // or told); never tell anyone to register so he can know it.
+        return openingGreeting({ name: account?.name || registered?.name || '' });
     }
 
-    // Pre-rendered greeting in Thoth's cloned video voice (YourTTS zero-shot
-    // from Jay's reference video, mastered to its ~93 Hz pitch). Falls back
-    // to the live server voice if the file cannot play.
-    // Play a plain <audio> element; voice-off pause must stop the avatar
-    // analyser feed AND resolve, or its RAF keeps writing mouth level 0
-    // over the next reply's feed (beak frozen while speaking).
-    async function playAudioElement(audio, stopAvatar) {
-        let resolveDone;
-        const done = new Promise((resolve) => { resolveDone = resolve; });
-        audio.onended = resolveDone;
-        audio.onerror = resolveDone;
-        audioRef.current = { pause: () => { stopAvatar(); try { audio.pause(); } catch { /* done */ } resolveDone(); } };
-        await audio.play();
-        await done;
-        stopAvatar();
-    }
-
-    // Returns true if the greeting actually sounded. In auto mode a
-    // blocked autoplay (NotAllowedError) is reported, not retried
-    // through TTS — the first-tap unlock will greet instead.
-    async function playClonedGreeting(auto = false) {
-        if (greetingBusyRef.current) return false;
+    // Opening greeting, spoken live so the words are always the warm
+    // hello/introduction above. (The old pre-rendered clone clip said
+    // "Welcome home, Jay…" to every visitor, so it no longer opens the
+    // app.) Auto mode first checks the audio context: if the phone
+    // blocks autoplay, report blocked and let the first tap anywhere
+    // unlock and greet — no button hunt, and no voice quota spent on a
+    // greeting nobody could hear.
+    async function playOpeningGreeting(auto = false) {
+        if (greetingBusyRef.current || greetedRef.current) return false;
         greetingBusyRef.current = true;
-        setSpeaking(true);
         setGreetingState('speaking');
         try {
-            const audio = new Audio('/audio/thoth-greeting.mp3');
-            audio.setAttribute('playsinline', '');
-            const stopAvatar = feedAvatarFromAudioElement(audio);
-            await playAudioElement(audio, stopAvatar);
+            const ctx = unlockAudio();
+            if (ctx && ctx.state === 'suspended') {
+                await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
+                if (ctx.state === 'suspended') { setGreetingState('blocked'); return false; }
+            }
+            await speakAloud(greetingText(), true);
             greetedRef.current = true;
             setGreetingState('done');
             return true;
         } catch {
-            if (auto) { setGreetingState('blocked'); return false; }
-            try {
-                await speakAloud(greetingText(), true);
-                greetedRef.current = true;
-                setGreetingState('done');
-                return true;
-            } catch { setGreetingState('blocked'); return false; }
+            setGreetingState('blocked');
+            return false;
         } finally {
             greetingBusyRef.current = false;
             setSpeaking(false);
@@ -929,7 +922,7 @@ export default function Page() {
         unlockAudio();
         setVoiceOn(true); voiceOnRef.current = true;
         try { localStorage.setItem(VOICE_KEY, 'on'); } catch { /* ignore */ }
-        playClonedGreeting();
+        playOpeningGreeting();
     }
 
     // Automatic greeting: try on load (allowed in installed/engaged
@@ -941,13 +934,13 @@ export default function Page() {
         const decision = greetingDecision({ loaded, voiceOn: voiceOnRef.current, alreadyGreeted: greetedRef.current, view: 'chat' });
         let timer = 0;
         if (decision.greet) {
-            timer = setTimeout(() => { playClonedGreeting(true); }, 700);
+            timer = setTimeout(() => { playOpeningGreeting(true); }, 700);
         }
         const unlock = (event) => {
             unlockAudio();
             if (greetedRef.current || !voiceOnRef.current) return;
             if (tapStartsOwnVoice(event.target)) { greetedRef.current = true; setGreetingState('done'); return; }
-            playClonedGreeting(true);
+            playOpeningGreeting(true);
         };
         window.addEventListener('pointerdown', unlock, true);
         window.addEventListener('touchend', unlock, true);
@@ -1810,7 +1803,7 @@ export default function Page() {
                 {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
                     <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'mission' ? '🚀 Mission Control' : view === 'organize' ? '🧭 Keeper — everyday life' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
-                    <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playClonedGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
+                    <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playOpeningGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
                     <button type="button" data-no-auto-greet className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Speaking… tap to stop" : "⏹ End") : "🗣 Talk"}</button>
@@ -1824,8 +1817,9 @@ export default function Page() {
                                             <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="plain" />
                                             <button type="button" className="thoth-clean-menu" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰</button>
                                             <div className="thoth-clean-overlay">
-                                                <h1>I am Thoth.</h1>
-                                                <p role="status" aria-live="polite">{voiceNotice || (listening ? '🎙 Thoth is listening — speak now.' : speaking ? '🗣 Thoth is speaking…' : greetingState === 'blocked' ? '👆 Tap anywhere and Thoth will greet you out loud.' : 'Ask me anything — type below, or tap Talk.')}</p>
+                                                <h1>{OPENING_HEADLINE}</h1>
+                                                <p className="thoth-clean-intro">{OPENING_INTRO}</p>
+                                                <p className="thoth-clean-status" role="status" aria-live="polite">{voiceNotice || (listening ? '🎙 Thoth is listening — speak now.' : speaking ? '🗣 Thoth is speaking…' : greetingState === 'blocked' ? '👆 Tap anywhere and Thoth will greet you out loud.' : 'Ask me anything — type below, or tap Talk.')}</p>
                                             </div>
                                         </section>
                                     )}
