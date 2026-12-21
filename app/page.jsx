@@ -6,9 +6,11 @@ import { ThothMark } from '../components/thoth-mark';
 import { TalkingAvatar } from '../components/talking-avatar.jsx';
 import { VaultPanel } from '../components/vault-panel.jsx';
 import { OwnerOffice } from '../components/owner-office.jsx';
+import { AgentCouncil, AgentFigure } from '../components/agent-council.jsx';
 import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { runJsSandboxed } from '../lib/js-sandbox.js';
+import { needsWebSearch } from '../lib/search.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
 import { greetingDecision, tapStartsOwnVoice, micErrorMessage, isFatalMicError, voiceInputPath, pickRecorderMime, shouldStopRecording, SPEECH_RMS_THRESHOLD } from '../lib/voice-start.js';
@@ -38,6 +40,7 @@ const USAGE_KEY = 'thoth-usage-v1';
 const WAITLIST_KEY = 'thoth-waitlist-v1';
 const SIGNUP_KEY = 'thoth-signup-v1';
 const ACCOUNT_KEY = 'thoth-account-v1';
+const OWNER_ACCESS_KEY = 'thoth-owner-access-v1'; // scoped owner token only — never the owner key
 const VOICE_KEY = 'thoth-voice-on-v1';
 const FREE_DAILY_LIMIT = 20;
 
@@ -197,6 +200,7 @@ export default function Page() {
     const [tab, setTab] = useState('manuscript');
     const [view, setView] = useState('chat');
     const [chamber, setChamber] = useState('speak');
+    const [activeAgent, setActiveAgent] = useState(null);
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [goal, setGoal] = useState('');
     const [discernMsg, setDiscernMsg] = useState('');
@@ -255,6 +259,14 @@ export default function Page() {
     const [cloudStatus, setCloudStatus] = useState('');
     const [cloudChoice, setCloudChoice] = useState(false); // cloud copy awaits Load-vs-Keep choice
     const accountTokenRef = useRef('');
+    const [ownerAccess, setOwnerAccess] = useState(null); // {email, expiresAt} verified owner-unlimited
+    const ownerTokenRef = useRef('');
+    // Session rides in an HttpOnly cookie (never readable by page JS);
+    // the custom header is the CSRF proof cookie-authenticated calls need.
+    const ownerHeaders = () => ({
+        'x-thoth-request': '1',
+        ...(ownerTokenRef.current ? { 'X-Thoth-Owner-Token': ownerTokenRef.current } : {})
+    });
     const cloudReadyRef = useRef(false); // autosave only after sync direction is settled
     const pendingVaultRef = useRef(null);
     const firstSave = useRef(true);
@@ -287,6 +299,26 @@ export default function Page() {
             if (savedUsage && savedUsage.date === today) setUsage(savedUsage);
             else setUsage({ date: today, count: 0 });
         } catch { /* keep in-memory defaults */ }
+        try {
+            const savedOwner = JSON.parse(localStorage.getItem(OWNER_ACCESS_KEY) || 'null');
+            if (savedOwner?.token && savedOwner.expiresAt > Date.now()) {
+                ownerTokenRef.current = savedOwner.token;
+                setOwnerAccess({ email: savedOwner.email, expiresAt: savedOwner.expiresAt });
+            }
+        } catch { /* owner door stays closed */ }
+        try {
+            // Special owner link /?owner=1: carries no secret, grants
+            // nothing — it only opens Jay's owner door (sign in +
+            // owner key prove rights). Strip the param after opening.
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('owner') === '1') {
+                setView('office');
+                setSidebarOpen(true);
+                params.delete('owner');
+                const qs = params.toString();
+                window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash);
+            }
+        } catch { /* plain load */ }
         try {
             if (localStorage.getItem(CREATION_LIGHT_KEY) === 'off') setCreationLightOn(false);
             if (localStorage.getItem(VOICE_KEY) === 'off') { setVoiceOn(false); voiceOnRef.current = false; }
@@ -328,10 +360,10 @@ export default function Page() {
     // that follows the seeker across devices. Autosave never runs until
     // the sync direction is settled, so signing in on a second device
     // can never silently overwrite the first device's work.
-    async function accountApi(body, token = accountTokenRef.current) {
+    async function accountApi(body, legacyToken = '') {
         const res = await fetch('/api/account', {
             method: 'POST',
-            headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+            headers: { 'content-type': 'application/json', 'x-thoth-request': '1', ...(legacyToken ? { authorization: `Bearer ${legacyToken}` } : {}) },
             body: JSON.stringify(body)
         });
         const data = await res.json().catch(() => ({}));
@@ -339,9 +371,12 @@ export default function Page() {
         return data;
     }
 
-    function rememberAccount(token, lastSavedAt) {
-        accountTokenRef.current = token;
-        try { localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ token, lastSavedAt: lastSavedAt || null })); } catch { /* ignore */ }
+    // Only non-secret sync state is stored on the device now; the
+    // session itself is the HttpOnly cookie. The ref is just a
+    // signed-in flag for guards (vault panel, cloud save).
+    function rememberAccount(lastSavedAt) {
+        accountTokenRef.current = 'cookie-session';
+        try { localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ lastSavedAt: lastSavedAt || null })); } catch { /* ignore */ }
     }
 
     function adoptVault(vault) {
@@ -353,7 +388,7 @@ export default function Page() {
         pendingVaultRef.current = null;
         setCloudChoice(false);
         cloudReadyRef.current = true;
-        rememberAccount(accountTokenRef.current, vault.savedAt);
+        rememberAccount(vault.savedAt);
         setCloudStatus(`☁️ Cloud copy loaded${vault.savedAt ? ` (saved ${new Date(vault.savedAt).toLocaleString()})` : ''}. Autosave is on.`);
     }
 
@@ -365,7 +400,7 @@ export default function Page() {
             cloudReadyRef.current = true;
             pendingVaultRef.current = null;
             setCloudChoice(false);
-            rememberAccount(accountTokenRef.current, data.savedAt);
+            rememberAccount(data.savedAt);
             setCloudStatus(`☁️ Saved to your cloud at ${new Date(data.savedAt).toLocaleTimeString()} — ${data.projects} project(s), ${data.conversations} conversation(s).`);
         } catch (e) {
             setCloudStatus(`⚠️ Cloud save failed: ${e.message} Your work is still saved in this browser.`);
@@ -378,7 +413,7 @@ export default function Page() {
         setCloudStatus(mode === 'register' ? 'Creating your account…' : 'Signing in…');
         try {
             const data = await accountApi({ action: mode, name: authForm.name, email: authForm.email, password: authForm.password }, '');
-            rememberAccount(data.token, null);
+            rememberAccount(null); // session cookie set by the server
             setAccount(data.profile);
             setTimeout(() => speakAloud(`Welcome${data.profile?.name ? ', ' + data.profile.name : ''}. I am Thoth — ready for whatever you need. What shall we create?`, true), 400);
             setAuthForm({ name: '', email: '', password: '' });
@@ -416,8 +451,30 @@ export default function Page() {
         pendingVaultRef.current = null;
         setCloudChoice(false);
         setAccount(null);
-        try { localStorage.removeItem(ACCOUNT_KEY); } catch { /* ignore */ }
+        ownerTokenRef.current = '';
+        setOwnerAccess(null);
+        try { localStorage.removeItem(ACCOUNT_KEY); localStorage.removeItem(OWNER_ACCESS_KEY); } catch { /* ignore */ }
         setCloudStatus('Signed out. Your work stays in this browser and in your cloud copy.');
+    }
+
+    // Owner rights: after the back-office gate proves signed-in
+    // allowlisted email + owner key, mint the scoped unlimited token.
+    async function activateOwnerAccess(ownerKey) {
+        try {
+            const res = await fetch('/api/owner/session', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
+                body: JSON.stringify({ ownerKey })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok || !data.ownerToken) throw new Error(data.error || 'Owner rights could not be activated.');
+            ownerTokenRef.current = data.ownerToken;
+            setOwnerAccess({ email: data.email, expiresAt: data.expiresAt });
+            try { localStorage.setItem(OWNER_ACCESS_KEY, JSON.stringify({ token: data.ownerToken, email: data.email, expiresAt: data.expiresAt })); } catch { /* ignore */ }
+            setNotice('👑 Owner rights active — unlimited, no subscription. Welcome home, Jay.');
+        } catch (e) {
+            setError(e.message || 'Owner rights could not be activated.');
+        }
     }
 
     // Restore a signed-in session on load. Autosave resumes only if this
@@ -426,9 +483,12 @@ export default function Page() {
         if (!loaded) return;
         let saved = null;
         try { saved = JSON.parse(localStorage.getItem(ACCOUNT_KEY) || 'null'); } catch { saved = null; }
-        if (!saved?.token) return;
-        accountTokenRef.current = saved.token;
-        accountApi({ action: 'me' }).then(async (data) => {
+        if (!saved) return;
+        // Legacy devices still hold a localStorage token: present it
+        // once, the server re-issues the session as an HttpOnly
+        // cookie, and rememberAccount purges the stored token.
+        accountApi({ action: 'me' }, saved.token || '').then(async (data) => {
+            rememberAccount(saved.lastSavedAt);
             setAccount(data.profile);
             if (!data.cloudSavedAt) {
                 cloudReadyRef.current = true;
@@ -596,7 +656,7 @@ export default function Page() {
     async function apiGenerate(mode, proj, extra = {}) {
         const res = await fetch('/api/generate', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...(accountTokenRef.current ? { Authorization: `Bearer ${accountTokenRef.current}` } : {}) },
+            headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
             body: JSON.stringify({
                 mode,
                 title: proj?.title || 'Untitled',
@@ -743,14 +803,14 @@ export default function Page() {
         });
     }
 
-    async function speakAloud(text, force = false) {
+    async function speakAloud(text, force = false, rate = 0.95) {
         if ((!voiceOn && !force) || typeof window === 'undefined') return;
         const cleanText = text.replace(/\n\nSources:[\s\S]*$/, '').replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim();
         if (!cleanText) return;
         try {
             const res = await fetch('/api/voice', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
                 body: JSON.stringify({ text: cleanText.slice(0, 500) }),
                 signal: AbortSignal.timeout(10000)
             });
@@ -769,7 +829,7 @@ export default function Page() {
                     if (ctx.state === 'suspended') throw new Error('audio locked until first tap');
                 }
                 const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-                const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.95;
+                const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
                 const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 3;
                 const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 3000; presence.Q.value = 1.1; presence.gain.value = 2;
                 const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7500; top.gain.value = -1.5;
@@ -950,10 +1010,23 @@ export default function Page() {
         setSidebarOpen(false);
     }
 
+    function talkAgent(agent) {
+        setActiveAgent(agent);
+        unlockAudio();
+        speakAloud(agent.greeting, true, agent.rate);
+    }
+    function workWithAgent(agent) {
+        setActiveAgent(agent);
+        chooseChamber(agent.chamber);
+        setChatInput(agent.starter);
+        setTimeout(() => document.getElementById('chat-input')?.focus({ preventScroll: true }), 300);
+    }
+
     function openTool(toolTab) {
         if (toolTab === 'organize') { setView('organize'); setSidebarOpen(false); return; }
         if (toolTab === 'vault') { setView('vault'); setSidebarOpen(false); return; }
         if (toolTab === 'office') { setView('office'); setSidebarOpen(false); return; }
+        if (toolTab === 'council') { setView('council'); setSidebarOpen(false); return; }
         if (toolTab === 'front') { newConversation(); setSidebarOpen(false); return; }
         if (['meet', 'pricing', 'signup'].includes(toolTab)) { setView(toolTab); setSidebarOpen(false); return; }
         setTab(toolTab);
@@ -1202,13 +1275,13 @@ export default function Page() {
             const reply = 'I could not turn that into a task I can do inside the app yet. I can create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export — try one of the 🤖 starter tasks.';
             setChat((prev) => [...prev, { role: 'thoth', text: reply, actions: [] }]);
             setBusy(''); setAgentStatus('');
-            speakAloud(reply);
+            speakAloud(reply, false, activeAgent?.rate || 0.95);
             return;
         }
         const results = await executeAgentActions(plan);
         setChat((prev) => [...prev, { role: 'thoth', text: plan.reply, actions: results, toolTrace, sources: toolSources }]);
         setBusy(''); setAgentStatus('');
-        speakAloud(plan.reply);
+        speakAloud(plan.reply, false, activeAgent?.rate || 0.95);
     }
 
     // Streaming chat: words appear as Thoth thinks them. Creation light
@@ -1220,7 +1293,7 @@ export default function Page() {
         try {
             const res = await fetch('/api/generate', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
                 body: JSON.stringify({
                     mode: 'speak', stream: true, message, history, chamber, search: searchOn,
                     title: proj.title, type: proj.type, premise: proj.premise, style: proj.style, arc: proj.arc,
@@ -1273,7 +1346,7 @@ export default function Page() {
         const message = (preset || chatInput).trim();
         if (!message || busy) return;
         const history = chat.slice(-60).map((m) => ({ role: m.role, text: (m.text || '').slice(0, 1200) }));
-        setUsage((prev) => {
+        if (!ownerAccess) setUsage((prev) => {
             const today = new Date().toISOString().slice(0, 10);
             const next = prev.date === today ? { date: today, count: prev.count + 1 } : { date: today, count: 1 };
             try { localStorage.setItem(USAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
@@ -1297,7 +1370,11 @@ export default function Page() {
                 return reply;
             }
         }
-        if (agentOn || detectAgentIntent(message)) {
+        // Agent On must not swallow plain current-fact questions
+        // ("2026 World Cup winner?"): those go to speak, where search
+        // auto-triggers with sources — no toggle hunt (Jay, 2026-12-19).
+        // Real tasks still route to the agent via detectAgentIntent.
+        if ((agentOn && !needsWebSearch(message)) || detectAgentIntent(message)) {
             await runAgent(message, history);
             return '';
         }
@@ -1305,7 +1382,7 @@ export default function Page() {
         if (data?.warning) setNotice(data.warning);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
-        await speakAloud(reply);
+        await speakAloud(reply, false, activeAgent?.rate || 0.95);
         return reply;
     }
 
@@ -1579,15 +1656,20 @@ export default function Page() {
                 <button type="button" data-no-auto-greet className="btn btn-ghost mt-2 w-full" onClick={hearThothVoice}>🔊 Hear Thoth&apos;s voice</button>
                 <button type="button" className="btn btn-ghost mt-2 w-full" aria-pressed={creationLightOn} onClick={() => { const next = !creationLightOn; setCreationLightOn(next); try { localStorage.setItem(CREATION_LIGHT_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } }}>✨ Creation light: {creationLightOn ? 'On' : 'Off'}</button>
                 <div className="mt-3 flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-amber-300/[0.07] px-3 py-2.5">
+{ownerAccess ? (<>
+                    <span className="rounded-full border border-amber-300/70 bg-amber-300/25 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-50">👑 Owner</span>
+                    <span className="min-w-0 text-xs leading-snug text-stone-200">Unlimited — no subscription, no daily counter. You built this house, Jay.</span>
+                    </>) : (<>
                     <span className="rounded-full border border-amber-300/50 bg-amber-300/15 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-100">Free plan</span>
                     <span className="min-w-0 text-xs leading-snug text-stone-300">Seeker · {Math.min(usage.count, FREE_DAILY_LIMIT)}/{FREE_DAILY_LIMIT} messages today</span>
                     <button type="button" className="ml-auto shrink-0 text-sm font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => { setView('pricing'); setSidebarOpen(false); }}>Upgrade</button>
+                    </>)}
                 </div>
                 <div className="mt-3 rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-3">
                     <p className="text-xs font-bold uppercase tracking-wider text-amber-100">☁️ Your account &amp; cloud memory</p>
                     {account ? (
                         <>
-                            <p className="mt-1.5 break-all text-xs leading-snug text-stone-300">Signed in as <strong className="text-stone-50">{account.email}</strong> · <span className="capitalize">{account.plan}</span> plan. Your projects, Codex, and conversations follow you to any device.</p>
+                            <p className="mt-1.5 break-all text-xs leading-snug text-stone-300">Signed in as <strong className="text-stone-50">{account.email}</strong> · <span className="capitalize">{ownerAccess ? 'owner · unlimited' : account.plan}</span> plan. Your projects, Codex, and conversations follow you to any device.</p>
                             {cloudChoice && (
                                 <div className="mt-2 flex flex-col gap-2">
                                     <button type="button" className="btn btn-gold w-full" onClick={() => pendingVaultRef.current && adoptVault(pendingVaultRef.current)}>Load cloud copy here</button>
@@ -1638,6 +1720,7 @@ export default function Page() {
                     <button type="button" onClick={() => openTool('vault')} aria-pressed={view === 'vault'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'vault' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📁 My Vault — my files</button>
                     <button type="button" onClick={() => openTool('front')} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🏢 Front office — plain Thoth</button>
                     <button type="button" onClick={() => openTool('office')} aria-pressed={view === 'office'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'office' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🔐 Back office — owner data</button>
+                    <button type="button" onClick={() => openTool('council')} aria-pressed={view === 'council'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'council' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>𓂀 Agent Council — 10 bots, 24/7</button>
                     <button type="button" onClick={() => { setView('meet'); setSidebarOpen(false); }} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🎬 Meet Thoth — videos</button>
                     <button type="button" onClick={() => { setView('pricing'); setSidebarOpen(false); }} aria-pressed={view === 'pricing'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'pricing' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>💎 Plans &amp; pricing</button>
                 </nav>
@@ -1675,7 +1758,7 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
                     <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playClonedGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
@@ -1697,8 +1780,8 @@ export default function Page() {
                                     )}
                                     {chat.length > 0 && (speaking || converseOn) && (
                                         <div className="flex items-center gap-3 rounded-2xl border border-amber-300/30 bg-black/40 p-2">
-                                            <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="plain-bar" />
-                                            <p className="text-sm text-amber-100">{listening ? '🎙 Thoth is listening…' : speaking ? '🗣 Thoth is speaking…' : '𓂀 Thoth is with you — speak when ready.'}</p>
+                                            {activeAgent ? <div className="agent-live"><AgentFigure agent={activeAgent} speaking={speaking} mouthRef={mouthRef} /></div> : <TalkingAvatar speaking={speaking} listening={listening} mouthRef={mouthRef} variant="plain-bar" />}
+                                            <p className="text-sm text-amber-100">{listening ? `🎙 ${activeAgent?.name || 'Thoth'} is listening…` : speaking ? `🗣 ${activeAgent?.name || 'Thoth'} is speaking…` : `𓂀 ${activeAgent?.name || 'Thoth'} is with you — speak when ready.`}</p>
                                         </div>
                                     )}
                                     {voiceNotice && chat.length > 0 && <p className="rounded-2xl border border-amber-300/40 bg-amber-300/10 px-4 py-3 text-sm text-amber-100" role="status">{voiceNotice}</p>}
@@ -1780,8 +1863,8 @@ export default function Page() {
                                     <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
                                 </form>
                                 {!cleanStage && (<p className="mx-auto mt-2 w-full max-w-3xl text-center text-xs text-stone-500">
-                                    Tap the gold Talk button and speak, or type. Thoth answers out loud. · Free plan: {Math.min(usage.count, FREE_DAILY_LIMIT)} of {FREE_DAILY_LIMIT} messages today
-                                    {usage.count >= FREE_DAILY_LIMIT ? <> — demo replies keep flowing for now; <button type="button" className="font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => setView('pricing')}>see Scribe for unlimited</button></> : null}
+                                    Tap the gold Talk button and speak, or type. Thoth answers out loud. · {ownerAccess ? '👑 Owner — unlimited' : `Free plan: ${Math.min(usage.count, FREE_DAILY_LIMIT)} of ${FREE_DAILY_LIMIT} messages today`}
+                                    {!ownerAccess && usage.count >= FREE_DAILY_LIMIT ? <> — demo replies keep flowing for now; <button type="button" className="font-semibold text-[#e7c476] underline cursor-pointer" onClick={() => setView('pricing')}>see Scribe for unlimited</button></> : null}
                                 </p>)}
                             </div>
                         </>
@@ -1831,6 +1914,8 @@ export default function Page() {
                             account={account}
                             getToken={() => accountTokenRef.current}
                             onNeedSignIn={() => setSidebarOpen(true)}
+                            ownerAccess={ownerAccess}
+                            onOwnerKeyVerified={activateOwnerAccess}
                         />
                     )}
                     {view === 'signup' && (
@@ -1943,6 +2028,13 @@ export default function Page() {
                                 )}
                                 <div className="mt-10 flex flex-col items-center gap-2"><LogoStamp size={72} /><p className="text-[11px] uppercase tracking-[0.25em] text-stone-500">Keeper of the Codex</p></div>
                                 <p className="mt-8 max-w-2xl text-center text-xs text-stone-500">Honest note: Seeker is free today with a live brain, free account, and cloud saving. Scribe and Polymath are pre-subscription — checkout is not live yet, no card is taken, and nothing is charged. Prices shown are the planned launch prices.</p>
+                            </div>
+                        </div>
+                    )}
+                    {view === 'council' && (
+                        <div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8">
+                            <div className="mx-auto w-full max-w-5xl">
+                                <AgentCouncil speaking={speaking} mouthRef={mouthRef} activeId={activeAgent?.id} onTalk={talkAgent} onWork={workWithAgent} />
                             </div>
                         </div>
                     )}
