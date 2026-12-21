@@ -1,4 +1,5 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
+import { sessionTokenFromRequest, csrfOk } from '../../../lib/session-cookie.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
 import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig, geminiFirst, geminiDeadlineMs, noteGeminiFailure, GEMINI_STREAM_FIRST_DELTA_MS, GEMINI_STREAM_DEADLINE_MS } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
@@ -10,10 +11,18 @@ import { keyedSearch, cleanSearchQuery, relevantResults, rankResults, needsWebSe
 import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
 import { collectWorkersStream, workersResultText } from '../../../lib/streaming.js';
 import { instructionRules, isTechnical, referencesProject } from '../../../lib/prompt.js';
-import { runToolLoop, buildToolLoopPrompt, fallbackDecision, detectToolTask, MAX_TOOL_STEPS } from '../../../lib/tool-loop.js';
+import { runToolLoop, buildToolLoopPrompt, fallbackDecision, detectToolTask, MAX_TOOL_STEPS, MAX_OUTLINE_STEPS } from '../../../lib/tool-loop.js';
+import { OUTLINE_SYSTEM_PROMPT, detectOutlineTask, validateFetchUrl, extractPageText, slugify } from '../../../lib/outline-agent.js';
+import { saveOutlineSection, getOutline } from '../../../lib/outline-store.js';
 import { sessionEmail } from '../../../lib/account.js';
 import { vaultStatus, listFiles, getFile, putVersionedExport } from '../../../lib/vault.js';
 import { calc } from '../../../lib/tools.js';
+import { kvBinding } from '../../../lib/kv.js';
+import { shouldEnsemble, pickBrains, brainTokenCap, runEnsemble, noteEnsembleUsed, estimateNeurons } from '../../../lib/ensemble.js';
+import { geminiInCooldown, noteWorkersFailure, workersInCooldown } from '../../../lib/brain.js';
+import { restingAnswer } from '../../../lib/fallback.js';
+import { verifyOwnerToken, OWNER_TOKEN_HEADER, OWNER_RATE_LIMIT_PER_HOUR } from '../../../lib/owner-access.js';
+import { agentById, agentSpecialtyPrompt, routeForAgent } from '../../../lib/agent-council.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -29,8 +38,8 @@ const CHAMBERS = {
     codex: { name: 'Codex', role: 'memory and lore: characters, places, timelines, consistency (Seshat, keeper of memory)', demo: 'In the Codex chamber we remember. Name a character, place, or piece of lore and I will help you record it so every chapter stays consistent. The Codex panel holds the entries.' },
     alchemist: { name: 'The Alchemist', role: 'coding and building: plans, scaffolds, debugging, shipping', demo: 'In the Alchemist chamber we transmute ideas into buildable plans. Tell me what you want to build and for whom, and I will lay out the MVP, the stack, and the first tasks.' },
     geometer: { name: 'The Geometer', role: 'sacred geometry and mathematics, taught plainly with patterns and numbers', demo: 'In the Geometer chamber we study pattern: circles, ratios, spirals, and the mathematics underneath creation. Ask me about the golden ratio, the Flower of Life, or any number that haunts you — and I will label fact, tradition, and speculation honestly.' },
-    inventor: { name: 'The Inventor', role: 'future and inventor thinking in the spirit of Tesla: energy, machines, what could be built', demo: 'In the Inventor chamber we think like Tesla: see the whole machine working in the mind first, then build it piece by piece. Tell me the future you want to invent, and we will sketch its first working form.' },
-    herald: { name: 'The Herald', role: 'graphic design and promotion: covers, pitches, presenting the work to the world', demo: 'In the Herald chamber we present the work to the world: covers, pitches, and promotion. Tell me what you are releasing and who it is for, and I will help you say it in one unforgettable sentence.' }
+    inventor: { name: 'The Inventor', role: 'CREATION specialist: photos, video, covers and scenes — production-ready prompts, storyboards, scripts and captions (Thoth does not render media in-app yet)', demo: 'In the Inventor chamber we CREATE: describe the photo or video in your head and I will build the full creation pack — image prompt, shot-by-shot storyboard, script and captions, ready to render or shoot.' },
+    herald: { name: 'The Herald', role: 'FAST WEB SEARCH specialist: current facts searched live and answered short with citations', demo: 'In the Herald chamber I search the live web first and answer fast with sources. Ask me anything current — news, prices, scores, who won — and I will cite where it came from.' }
 };
 
 const MODES = new Set(['outline', 'chapter', 'alchemist', 'speak', 'agent', 'tool_agent', 'organize_day']);
@@ -45,10 +54,27 @@ const MAX = 4000;
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map();
 
-function liveRateLimitExceeded(request) {
-    const limit = Number(process.env.THOTH_RATE_LIMIT_PER_HOUR) || 30;
+// Owner rights: verified owner (signed-in allowlisted email + scoped
+// owner token) skips the public cap, keeping only a high safety
+// ceiling. Everyone else keeps the public per-IP limit.
+async function isOwnerRequest(request) {
+    const ownerToken = request.headers.get(OWNER_TOKEN_HEADER) || '';
+    if (!ownerToken) return false;
+    try {
+        const env = await cfEnv();
+        const { token } = sessionTokenFromRequest(request);
+        if (!kvBinding(env) || !token) return false;
+        const email = await sessionEmail(kvBinding(env), token, Date.now());
+        if (!email) return false;
+        return Boolean(await verifyOwnerToken(env, ownerToken, { email }));
+    } catch { return false; }
+}
+
+async function liveRateLimitExceeded(request) {
+    const owner = await isOwnerRequest(request);
+    const limit = owner ? OWNER_RATE_LIMIT_PER_HOUR : (Number(process.env.THOTH_RATE_LIMIT_PER_HOUR) || 30);
     const forwarded = request.headers.get('x-forwarded-for');
-    const ip = (forwarded ? forwarded.split(',')[0].trim() : '') || request.headers.get('x-real-ip') || 'unknown';
+    const ip = ((forwarded ? forwarded.split(',')[0].trim() : '') || request.headers.get('x-real-ip') || 'unknown') + (owner ? ':owner' : '');
     const now = Date.now();
     const recent = (rateBuckets.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
     if (recent.length >= limit) {
@@ -84,14 +110,16 @@ function codexLines(codex, message = '') {
 
 function buildPrompt(input) {
     const { mode, title, type, premise, style, arc, summary, previous, idea, context, codex } = input;
+    const specialty = agentSpecialtyPrompt(agentById(input.agentId));
+    const specialtyBlock = specialty ? `\n\n${specialty}` : '';
     const codexText = codex.length
         ? `\n\nCodex (keep names and facts consistent):\n${codex.map((e) => `- ${e.name} (${e.category}): ${e.details}`).join('\n')}`
         : '';
     if (mode === 'outline') {
-        return `Create a manuscript outline for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}${codexText}\n\nReturn: a one-paragraph promise of the work, then 8-12 chapters, each with a title and 2-3 sentence summary, then a short sample opening paragraph in the requested style. Use Markdown headings.`;
+        return `Create a manuscript outline for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}${codexText}\n\nReturn: a one-paragraph promise of the work, then 8-12 chapters, each with a title and 2-3 sentence summary, then a short sample opening paragraph in the requested style. Use Markdown headings.${specialtyBlock}`;
     }
     if (mode === 'chapter') {
-        return `Write a chapter draft for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}\nChapter summary to realise: ${summary}\nPrevious chapter titles/summaries: ${previous || '(none yet)'}${codexText}\n\nWrite 600-900 words of polished draft prose in the requested style, keeping Codex facts consistent. Start with a Markdown chapter heading.`;
+        return `Write a chapter draft for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}\nChapter summary to realise: ${summary}\nPrevious chapter titles/summaries: ${previous || '(none yet)'}${codexText}\n\nWrite 600-900 words of polished draft prose in the requested style, keeping Codex facts consistent. Start with a Markdown chapter heading.${specialtyBlock}`;
     }
     if (mode === 'speak') {
         const memoryBlock = formatMemoryBlock(buildConversationMemory(input.history, input.message));
@@ -114,9 +142,9 @@ function buildPrompt(input) {
         const contextBlock = projectRelevant
             ? `${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}`
             : seekerLine;
-        return `You are Thoth (${chamber.name}: ${chamber.role}). Warm and plain-spoken; persona stays subtle unless the seeker is in a creative chamber or asks for creative work. Working principles: ${AGENT_PRINCIPLES} ${instructionRules(input.message)} Default under 160 words and answer first, unless the seeker's limit is tighter or they asked for depth. You help with writing, coding, design/promotion, deep study (label fact/tradition/speculation), everyday business, and personal life (general information only for health; refer medical/legal/serious financial matters to a professional). You have no live email/calendar access yet; day organizing is paste-in. Ask a clarifying question only when the answer truly depends on it; never answer a direct question with only a question. If asked who you are, answer directly and briefly. Codex entries, when provided below, are authoritative for this project only — never use them to define outside/technical terms. For creative pieces give the piece itself without meta commentary. Today's date is ${new Date().toISOString().slice(0,10)}; never present stale web results as latest.${contextBlock}${webText}${memoryBlock}\n\nSeeker says: ${input.message}`;
+        return `You are Thoth (${chamber.name}: ${chamber.role}).${specialty ? ` ${specialty}` : ''} Warm and plain-spoken; persona stays subtle unless the seeker is in a creative chamber or asks for creative work. Working principles: ${AGENT_PRINCIPLES} ${instructionRules(input.message)} Default under 160 words and answer first, unless the seeker's limit is tighter or they asked for depth. You help with writing, coding, design/promotion, deep study (label fact/tradition/speculation), everyday business, and personal life (general information only for health; refer medical/legal/serious financial matters to a professional). You have no live email/calendar access yet; day organizing is paste-in. Ask a clarifying question only when the answer truly depends on it; never answer a direct question with only a question. If asked who you are, answer directly and briefly. Codex entries, when provided below, are authoritative for this project only — never use them to define outside/technical terms. For creative pieces give the piece itself without meta commentary. Today's date is ${new Date().toISOString().slice(0,10)}; never present stale web results as latest.${contextBlock}${webText}${memoryBlock}\n\nSeeker says: ${input.message}`;
     }
-    return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.`;
+    return `Act as the Project Alchemist. Turn this idea into a buildable project.\nIdea: ${idea || premise}\nPreferred style/stack: ${style}\nContext: ${context}${codexText}\n\nReturn in Markdown: 1) What we're building and for whom, 2) Core features (MVP first), 3) Suggested stack and why, 4) File/folder scaffold in a code block, 5) First 7 build tasks in order, 6) Risks and open questions. Be concrete and practical.${specialtyBlock}`;
 }
 
 function demoGeneration(input) {
@@ -151,7 +179,7 @@ function demoGeneration(input) {
             '## Sample opening',
             `The first sign was small enough to miss, and ${names[0] || 'our hero'} almost did. But some doors, once noticed, cannot be unnoticed — and this one had been waiting a very long time.`,
             '',
-            '_Demo generation — set `OPENAI_API_KEY` on the server for live AI drafting._'
+            '_Built-in draft while my live brain rests — ask again later and I will write this in full._'
         ].join('\n');
     }
 
@@ -171,19 +199,16 @@ function demoGeneration(input) {
             '',
             'By the final page, nothing had been solved — but everything had changed, which is exactly where a chapter should leave us.',
             '',
-            '_Demo generation — set `OPENAI_API_KEY` on the server for live AI drafting._'
+            '_Built-in draft while my live brain rests — ask again later and I will write this in full._'
         ].join('\n');
     }
 
     if (mode === 'speak') {
-        const chamber = CHAMBERS[input.chamber] || CHAMBERS.speak;
-        return [
-            `I hear you: “${input.message || '…'}”`,
-            '',
-            `I am Thoth, keeper of the Codex for “${title}”, speaking from ${chamber.name}. ${chamber.demo}`,
-            '',
-            'My live brain is resting right now (free daily allowance), so this is my built-in reflection. Ask again soon and I will answer in full, in my own voice.'
-        ].join('\n');
+        // Brain-resting answer (lib/fallback.js): identity/Codex/history
+        // recall and cited source extracts instead of a canned chamber
+        // blurb. Covers streamed and non-streamed demo paths alike,
+        // since both funnel through demoGeneration.
+        return restingAnswer(input);
     }
     return [
         `# Project Alchemist — ${title}`,
@@ -225,7 +250,7 @@ function demoGeneration(input) {
         `- Scope creep — protect the MVP. Codex context available: ${cast}.`,
         '- API costs and key safety: keep keys server-side only.',
         '',
-        '_Demo generation — set `OPENAI_API_KEY` on the server for live AI planning._'
+        '_Built-in plan while my live brain rests — ask again later and I will build this out in full._'
     ].join('\n');
 }
 
@@ -462,6 +487,45 @@ function aiParams(input, promptOverride, route) {
     return params;
 }
 
+// Multi-brain ensemble: every configured brain (Gemini + Qwen +
+// GPT-OSS + Llama) mixed on hard tasks. Returns null when ensemble
+// does not apply, so ordinary chat keeps the fast single-brain path.
+async function runEnsembleBrains(ai, env, input, route) {
+    const decision = shouldEnsemble(input, route, env);
+    if (!decision.use) return null;
+    const available = new Set();
+    if (geminiKey(env) && !geminiInCooldown()) available.add('gemini');
+    if (ai && !workersInCooldown()) { available.add('qwen'); available.add('gpt-oss'); available.add('llama'); }
+    const brains = pickBrains(input, available);
+    if (brains.length < 2) return null;
+    noteEnsembleUsed();
+    const prompt = buildPrompt(input);
+    const callers = brains.map((brain) => ({
+        brain,
+        call: async () => {
+            if (brain.kind === 'gemini') {
+                try { return await callGemini(env, prompt, brainTokenCap(brain), 'medium', 12000); }
+                catch (err) { noteGeminiFailure(classifyBrainError(err, 'gemini')); throw err; }
+            }
+            const params = { messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: prompt }], max_tokens: brainTokenCap(brain), temperature: 0.4 };
+            if (/gpt-oss/.test(brain.model)) params.reasoning_effort = 'medium';
+            try { return workersAiText(await ai.run(brain.model, params)); }
+            catch (err) { noteWorkersFailure(classifyBrainError(err, 'workers-ai')); if (!params.reasoning_effort) throw err; delete params.reasoning_effort; return workersAiText(await ai.run(brain.model, params)); }
+        }
+    }));
+    const synthesize = async (mergePrompt) => {
+        if (geminiKey(env) && !geminiInCooldown()) {
+            try { return await callGemini(env, mergePrompt, 900, 'low', 12000); } catch { /* workers below */ }
+        }
+        if (!ai) return '';
+        return workersAiText(await ai.run(brains.find((b) => b.kind === 'workers')?.model || route.model,
+            { messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: mergePrompt }], max_tokens: 900, temperature: 0.3 }));
+    };
+    const result = await runEnsemble({ question: input.message || '', callers, synthesize });
+    if (!result.text) return null;
+    return { ...result, reason: decision.reason, brains: brains.map((b) => b.id), estNeurons: estimateNeurons(brains) };
+}
+
 async function runWorkersAi(ai, input, promptOverride = null) {
     const route = pickRoute(input, process.env);
     const params = aiParams(input, promptOverride, route);
@@ -524,6 +588,31 @@ async function streamSpeak(input, searchMeta, withSources) {
         send({ type: 'meta', ...(searchMeta || {}), model: ai ? route.model : null, tier: route.tier });
         let full = '';
         const reasons = [];
+        let geminiRescueTried = false;
+        // Audit 2026-12-19: fast-tier chat skipped Gemini, Workers was
+        // paid/quota-gated, and the seeker got demo while Gemini was
+        // configured and answering non-streamed. Never demo while a
+        // configured Gemini has not had a non-streamed rescue attempt.
+        const rescueGemini = async () => {
+            if (geminiRescueTried || !geminiKey(env) || geminiInCooldown()) return '';
+            geminiRescueTried = true;
+            try {
+                const text = await callGemini(env, buildPrompt(input), route.maxTokens, route.reasoningEffort, 45000);
+                if (text) for (const chunk of chunkText(text)) send({ type: 'delta', text: chunk });
+                return text || '';
+            } catch (err) { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); return ''; }
+        };
+        // Hard task: mix all configured brains, then stream the merged answer.
+        try {
+            const ens = await runEnsembleBrains(ai, env, input, route);
+            if (ens?.text) {
+                const checked = checkAnswer(ens.text, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
+                const text = withSources(checked.fixedText);
+                for (const chunk of chunkText(text)) send({ type: 'delta', text: chunk });
+                send({ type: 'done', text, source: 'ensemble', tier: route.tier, ensemble: { brains: ens.brains, answered: ens.answers.map((a) => a.id), failed: ens.failed, agreement: ens.agreement, synthesized: ens.synthesized, reason: ens.reason }, selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
+                return;
+            }
+        } catch { /* ensemble never blocks single-brain path */ }
         if (geminiKey(env) && geminiFirst(input, route)) {
             try {
                 full = await streamGemini(env, buildPrompt(input), route.maxTokens, send, route.reasoningEffort);
@@ -538,6 +627,15 @@ async function streamSpeak(input, searchMeta, withSources) {
             } catch (err) {
                 { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); }
                 full = String(err?.partial || '').trim();
+                if (!full) {
+                    const rescued = await rescueGemini();
+                    if (rescued) {
+                        const checked = checkAnswer(rescued, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
+                        const text = withSources(checked.fixedText);
+                        send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, rescued: true, selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
+                        return;
+                    }
+                }
                 if (full) {
                     // Partial Gemini answer already streamed to the seeker:
                     // finish with it rather than appending a second answer.
@@ -548,7 +646,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                 }
             }
         }
-        if (ai) {
+        if (ai && !workersInCooldown()) {
             // Workers AI streaming via lib/streaming.js (unit-tested).
             // The old inline loop referenced an undefined `firstDelta`,
             // so every real delta threw and chat fell back to demo.
@@ -564,7 +662,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                     for (const chunk of chunkText(full)) send({ type: 'delta', text: chunk });
                 }
             } catch (err) {
-                reasons.push(classifyBrainError(err, 'workers-ai'));
+                { const r = classifyBrainError(err, 'workers-ai'); noteWorkersFailure(r); reasons.push(r); }
                 partialSent = String(err?.partial || '').trim();
                 full = partialSent;
             }
@@ -575,7 +673,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                 try {
                     full = await runWorkersAi(ai, input);
                     if (full.trim()) for (const chunk of chunkText(full.trim())) send({ type: 'delta', text: chunk });
-                } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); full = ''; }
+                } catch (err) { const r = classifyBrainError(err, 'workers-ai'); noteWorkersFailure(r); reasons.push(r); full = ''; }
             }
             if (full.trim()) {
                 const checked = checkAnswer(full.trim(), { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
@@ -585,6 +683,13 @@ async function streamSpeak(input, searchMeta, withSources) {
                 return;
             }
             if (!reasons.some((r) => r.provider === 'workers-ai')) reasons.push(emptyReason('workers-ai'));
+        }
+        const rescued = await rescueGemini();
+        if (rescued) {
+            const checked = checkAnswer(rescued, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
+            const text = withSources(checked.fixedText);
+            send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, rescued: true, selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
+            return;
         }
         // Fallbacks: OpenAI finished text, else demo — chunked live.
         let text = '';
@@ -618,7 +723,7 @@ function buildAgentPrompt(input, invalidText = '') {
     const repair = invalidText
         ? `\n\nYour previous answer was not valid JSON in the required shape:\n${invalidText.slice(0, 800)}\nReturn ONLY corrected JSON this time.`
         : '';
-    return `You are Thoth acting as a working agent inside the Thoth app. Working principles: ${AGENT_PRINCIPLES} In your reply, claim only the actions in your plan — never claim work is completed that is not in the actions list. The seeker asked you to DO something. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
+    return `You are Thoth acting as a working agent inside the Thoth app.${agentSpecialtyPrompt(agentById(input.agentId)) ? ` ${agentSpecialtyPrompt(agentById(input.agentId))}` : ''} Working principles: ${AGENT_PRINCIPLES} In your reply, claim only the actions in your plan — never claim work is completed that is not in the actions list. The seeker asked you to DO something. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
 {"reply":"one or two warm sentences telling the seeker what you did","actions":[{"type":"...","args":{...}}]}
 
 Allowed action types and args (use ONLY these; never invent others; never delete anything; never email, post, pay, or act outside the app):
@@ -678,7 +783,7 @@ async function callOpenAi(apiKey, prompt, maxTokens = 900) {
 // the same loop, so search/calc/vault work still gets done honestly.
 
 async function handleToolAgent(request, input) {
-    if (liveRateLimitExceeded(request)) {
+    if (await liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
     const env = await cfEnv();
@@ -690,15 +795,16 @@ async function handleToolAgent(request, input) {
     const reasons = [];
     let brainSource = '';
 
-    const auth = request.headers.get('authorization') || '';
-    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const { token } = sessionTokenFromRequest(request);
     let vaultEmail = null;
+    const savedSections=[];
+    const outlineTask=detectOutlineTask(input.message);
     let vaultGateChecked = false;
     async function vaultGate() {
         if (!vaultGateChecked) {
             vaultGateChecked = true;
-            if (vaultStatus(env).ready && env.SIGNUPS && token) {
-                vaultEmail = await sessionEmail(env.SIGNUPS, token, Date.now());
+            if (vaultStatus(env).ready && kvBinding(env) && token) {
+                vaultEmail = await sessionEmail(kvBinding(env), token, Date.now());
             }
         }
         if (!vaultStatus(env).ready) return { error: 'The vault is not switched on yet — nothing was saved or read.' };
@@ -761,6 +867,38 @@ async function handleToolAgent(request, input) {
             if (!r.json.ok) return { ok: false, text: r.json.error || 'Vault save failed.' };
             return { ok: true, text: `Saved "${r.json.file.name}" to the vault as a new version (${r.json.file.size} bytes, version ${r.json.file.version}).` };
         }
+        if (tool === 'fetch_page') {
+            let url=args.url;
+            for(let hop=0;hop<3;hop++){
+              const v=validateFetchUrl(url); if(!v.ok) return {ok:false,text:`fetch_page blocked: ${v.error}`};
+              const cacheKv=kvBinding(env); const cacheKey=`fetchcache:${v.url}`;
+              if(cacheKv){const hit=await cacheKv.get(cacheKey); if(hit) return {ok:true,text:`Page ${v.url} (cached):\n${hit.slice(0,8000)}`};}
+              let res; try{res=await fetch(v.url,{redirect:'manual',headers:{'user-agent':'ThothAgent/1.0'},signal:AbortSignal.timeout(8000)});}catch(e){return{ok:false,text:`fetch_page failed: ${String(e?.message||e).slice(0,200)}`};}
+              if([301,302,303,307,308].includes(res.status)){const loc=res.headers.get('location'); if(!loc) return{ok:false,text:'Redirect without location.'}; url=new URL(loc,v.url).toString(); continue;}
+              if(!res.ok) return {ok:false,text:`fetch_page HTTP ${res.status} for ${v.url}`};
+              const ct=res.headers.get('content-type')||''; if(!/text\/|application\/(json|xml)/.test(ct)) return{ok:false,text:`fetch_page blocked content-type ${ct}`};
+              const raw=(await res.text()).slice(0,300000); const text=extractPageText(raw,8000);
+              if(cacheKv&&text) {try{await cacheKv.put(cacheKey,text,{expirationTtl:3600});}catch{}}
+              if(!seenSourceUrls.has(v.url)){seenSourceUrls.add(v.url);sources.push({title:v.host,url:v.url,snippet:text.slice(0,200)});}
+              return {ok:true,text:`Page ${v.url}:\n${text}`};
+            }
+            return {ok:false,text:'fetch_page: too many redirects.'};
+        }
+        if (tool === 'save_outline_section') {
+            const gate=await vaultGate(); const kv=kvBinding(env);
+            if(!kv||!vaultEmail) return {ok:false,text:'save_outline_section needs the seeker signed in so the outline is saved to their own store. Do not claim it was saved; include the section in your final summary and ask them to sign in to save.'};
+            const rec=await saveOutlineSection(kv,vaultEmail,args);
+            let vaultNote='';
+            if(!gate.error){const r=await putVersionedExport(gate.bucket,gate.email,{name:`outline-${slugify(args.book)}-${slugify(args.title)}.md`,content:`# ${args.title}\n\n${args.content}`}); if(r.json.ok) vaultNote=` Also saved to vault as ${r.json.file.name}.`;}
+            savedSections.push({book:args.book,title:args.title,content:args.content});
+            return {ok:true,text:`Saved outline section "${args.title}" for "${args.book}" (${rec.content.length} chars).${vaultNote}`};
+        }
+        if (tool === 'get_outline') {
+            const kv=kvBinding(env); await vaultGate();
+            if(!kv||!vaultEmail) return {ok:false,text:'get_outline needs the seeker signed in.'};
+            const sections=await getOutline(kv,vaultEmail,args.book);
+            return {ok:true,text:sections.length?`Saved outline for "${args.book}" (${sections.length}):\n${sections.map((x,i)=>`${i+1}. ${x.title}`).join('\n')}`:`No saved outline sections yet for "${args.book}".`};
+        }
         if (tool === 'self_check') {
             const checked = checkAnswer(args.text, { mode: 'speak', sourceCount: sources.length, message: input.message });
             return {
@@ -777,11 +915,13 @@ async function handleToolAgent(request, input) {
     const context = [
         `Current project: "${input.title}" (${input.type}). Premise: ${input.premise || '(none yet)'}.`,
         `Chapters: ${ctx.chapters?.length ? ctx.chapters.join('; ') : '(none)'}. Codex: ${ctx.codexNames?.length ? ctx.codexNames.join(', ') : '(none)'}.`,
-        formatMemoryBlock(buildConversationMemory(input.history, input.message))
+        formatMemoryBlock(buildConversationMemory(input.history, input.message)),
+        outlineTask?OUTLINE_SYSTEM_PROMPT:'',
+        agentSpecialtyPrompt(agentById(input.agentId))
     ].filter(Boolean).join('\n');
 
     async function decide({ history, step, maxSteps }) {
-        const prompt = buildToolLoopPrompt({ task: input.message, context, history, step, maxSteps });
+        const prompt = buildToolLoopPrompt({ task: input.message, context, history, step, maxSteps, allowedTools: routeForAgent(input.agentId, input.message)?.tools || null });
         let text = '';
         if (ai) {
             try { text = await runWorkersAi(ai, { ...input, mode: 'agent' }, prompt); if (text) brainSource = 'workers-ai'; }
@@ -798,7 +938,7 @@ async function handleToolAgent(request, input) {
         if (text) return text;
         // No live brain this step: deterministic driver, same loop.
         brainSource = brainSource || 'tool-fallback';
-        return fallbackDecision(input.message, history);
+        return fallbackDecision(input.message, history, routeForAgent(input.agentId, input.message)?.tools || null);
     }
 
     const result = await runToolLoop({
@@ -806,7 +946,8 @@ async function handleToolAgent(request, input) {
         decide,
         execute,
         checkFinal: (reply) => checkAnswer(reply, { mode: 'speak', sourceCount: sources.length, message: input.message }),
-        maxSteps: MAX_TOOL_STEPS
+        maxSteps: outlineTask?MAX_OUTLINE_STEPS:MAX_TOOL_STEPS,
+        allowedTools: routeForAgent(input.agentId, input.message)?.tools || null
     });
 
     let reply = result.reply;
@@ -823,6 +964,10 @@ async function handleToolAgent(request, input) {
             reply = 'I could not turn that into tool work I can do yet. I can search the web, calculate exactly, and — when you are signed in — read and save files in your vault, plus the in-app project/Codex/plan actions.';
         }
     }
+    if(savedSections.length && !actions.length){
+      actions=[{type:'create_project',args:{title:savedSections[0].book,type:/memoir|testimony/i.test(input.message)?'Memoir':'Novel',premise:input.message.slice(0,800),style:'',arc:''}},
+        ...savedSections.slice(0,7).map(x=>({type:'add_chapter',args:{title:x.title,summary:x.content.slice(0,600)}}))];
+    }
     const plan = sanitizePlan({ reply, actions }) || { reply, actions: [] };
     return Response.json({
         text: plan.reply,
@@ -833,6 +978,7 @@ async function handleToolAgent(request, input) {
         stoppedReason: result.stoppedReason,
         ...(result.selfcheck ? { selfcheck: result.selfcheck } : {}),
         ...(sources.length ? { searched: true, backend: searchBackend, sources } : {}),
+        ...(routeForAgent(input.agentId, input.message) ? { agent: routeForAgent(input.agentId, input.message) } : {}),
         ...(reasons.length ? { fallbackReasons: reasons } : {})
     });
 }
@@ -840,7 +986,8 @@ async function handleToolAgent(request, input) {
 async function handleAgent(request, input) {
     // Multi-step tool loop for search/vault/calc tasks; the proven
     // one-shot planner below still handles plain in-app tasks fast.
-    if (input.mode === 'tool_agent' || detectToolTask(input.message)) {
+    const specialtyRoute = routeForAgent(input.agentId, input.message);
+    if (input.mode === 'tool_agent' || detectToolTask(input.message) || detectOutlineTask(input.message) || specialtyRoute?.search) {
         return handleToolAgent(request, input);
     }
     const apiKey = process.env.OPENAI_API_KEY;
@@ -854,7 +1001,7 @@ async function handleAgent(request, input) {
     };
     const env0 = await cfEnv();
     if (!ai && !apiKey && !geminiKey(env0)) return fallback('demo-agent', fallbackWarning([], 'the built-in agent'));
-    if (liveRateLimitExceeded(request)) {
+    if (await liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
     let invalidText = '';
@@ -933,7 +1080,7 @@ async function handleOrganizeDay(request, input) {
     const ai = await workersAiBinding();
     const env0 = await cfEnv();
     if (!ai && !apiKey && !geminiKey(env0)) return fallback('demo-day', fallbackWarning([], 'the built-in organizer'));
-    if (liveRateLimitExceeded(request)) {
+    if (await liveRateLimitExceeded(request)) {
         return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
     }
     let invalidText = '';
@@ -965,6 +1112,9 @@ async function handleOrganizeDay(request, input) {
 }
 
 export async function POST(request) {
+    if (!csrfOk(request, sessionTokenFromRequest(request).via)) {
+        return Response.json({ error: 'That request could not be verified. Please reload Thoth and try again.' }, { status: 403 });
+    }
     let body;
     try {
         body = await request.json();
@@ -990,7 +1140,8 @@ export async function POST(request) {
         context: clean(body?.context),
         message: clean(body?.message),
         dayText: typeof body?.dayText === 'string' ? body.dayText.trim().slice(0, 12000) : '',
-        chamber: CHAMBERS[clean(body?.chamber)] ? clean(body?.chamber) : 'speak',
+        agentId: agentById(clean(body?.agentId))?.id || '',
+        chamber: CHAMBERS[clean(body?.chamber)] ? clean(body?.chamber) : (agentById(clean(body?.agentId))?.chamber || 'speak'),
         history: sanitizeHistory(body?.history),
         seeker: {
             name: clean(body?.seeker?.name).slice(0, 60),
@@ -1028,7 +1179,7 @@ export async function POST(request) {
     // Web search for speak mode when the question needs current facts or
     // the seeker toggled "Search the web" on.
     let searchMeta = null;
-    if (mode === 'speak' && needsWebSearch(input.message, body?.search === true)) {
+    if (mode === 'speak' && needsWebSearch(input.message, body?.search === true || routeForAgent(input.agentId, input.message)?.search === true)) {
         const { results, backend } = await webSearch(input.message.slice(0, 200), await cfEnv());
         input.webResults = results;
         input.webUnavailable = results.length === 0;
@@ -1038,11 +1189,12 @@ export async function POST(request) {
         input.webResults.length
             ? `${text}\n\nSources:\n${input.webResults.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}`).join('\n')}`
             : text;
-    const respond = (payload) => Response.json(searchMeta ? { ...payload, ...searchMeta } : payload);
+    const agentMeta = routeForAgent(input.agentId, input.message);
+    const respond = (payload) => Response.json({ ...payload, ...(searchMeta || {}), ...(agentMeta ? { agent: agentMeta } : {}) });
 
     if (body?.stream === true && mode === 'speak') {
         const aiCheck = await workersAiBinding();
-        if ((aiCheck || process.env.OPENAI_API_KEY) && liveRateLimitExceeded(request)) {
+        if ((aiCheck || process.env.OPENAI_API_KEY) && await liveRateLimitExceeded(request)) {
             return Response.json({ error: 'Live generation limit reached for this hour. Please try again later.' }, { status: 429 });
         }
         return streamSpeak(input, searchMeta, withSources);
@@ -1060,7 +1212,7 @@ export async function POST(request) {
         });
     }
 
-    if (liveRateLimitExceeded(request)) {
+    if (await liveRateLimitExceeded(request)) {
         return Response.json(
             { error: 'Live generation limit reached for this hour. Please try again later.' },
             { status: 429 }
@@ -1069,7 +1221,18 @@ export async function POST(request) {
 
     const env = envEarly;
     const reasons = [];
+    let geminiTried = false;
+    if (mode === 'speak') {
+        try {
+            const ens = await runEnsembleBrains(ai, env, input, pickRoute(input, env));
+            if (ens?.text) {
+                const checked = checkAnswer(ens.text, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
+                return respond({ text: withSources(checked.fixedText), source: 'ensemble', ensemble: { brains: ens.brains, answered: ens.answers.map((a) => a.id), failed: ens.failed, agreement: ens.agreement, synthesized: ens.synthesized, reason: ens.reason }, selfcheck: { issues: checked.issues, retried: false } });
+            }
+        } catch { /* fall through single brain */ }
+    }
     if (geminiKey(env) && geminiFirst(input, pickRoute(input, env))) {
+        geminiTried = true;
         try {
             const route = pickRoute(input, env);
             const text = await callGemini(env, buildPrompt(input), route.maxTokens, route.reasoningEffort);
@@ -1088,6 +1251,9 @@ export async function POST(request) {
                 return respond({ text: withSources(checked.text), source: 'workers-ai', selfcheck: checked.selfcheck, ...(reasons.length ? { fallbackReasons: reasons } : {}) });
             }
             reasons.push(emptyReason('workers-ai'));
+            if (!apiKey && !geminiTried && geminiKey(env) && !geminiInCooldown()) {
+                try { const text = await callGemini(env, buildPrompt(input), 800, 'low', 45000); if (text) return respond({ text: withSources(text), source: 'gemini', rescued: true, fallbackReasons: reasons }); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
+            }
             if (!apiKey) {
                 return respond({
                     text: withSources(demoGeneration(input)),
@@ -1097,7 +1263,10 @@ export async function POST(request) {
                 });
             }
         } catch (err) {
-            reasons.push(classifyBrainError(err, 'workers-ai'));
+            { const r = classifyBrainError(err, 'workers-ai'); noteWorkersFailure(r); reasons.push(r); }
+            if (!apiKey && !geminiTried && geminiKey(env) && !geminiInCooldown()) {
+                try { const text = await callGemini(env, buildPrompt(input), 800, 'low', 45000); if (text) return respond({ text: withSources(text), source: 'gemini', rescued: true, fallbackReasons: reasons }); } catch (e2) { reasons.push(classifyBrainError(e2, 'gemini')); }
+            }
             if (!apiKey) {
                 return respond({
                     text: withSources(demoGeneration(input)),

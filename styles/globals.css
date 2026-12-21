@@ -264,3 +264,7 @@
 .agent-live .agent-figure{aspect-ratio:auto;height:100%}
 .agent-live .agent-status{display:none}
 @media(prefers-reduced-motion:reduce){.agent-figure img,.agent-status i{animation:none}}
+.agent-starters{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1rem}
+.agent-starter{min-height:44px;border:1px solid rgba(231,196,118,.45);border-radius:9999px;padding:.5rem .9rem;color:#fde68a;background:rgba(231,196,118,.08);font-size:13px;cursor:pointer;text-align:left}
+.agent-starter:hover{background:rgba(231,196,118,.18)}
+.agent-starter:focus-visible{outline:none;box-shadow:0 0 0 4px rgba(252,211,77,.7)}

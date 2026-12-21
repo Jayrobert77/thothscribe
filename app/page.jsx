@@ -11,6 +11,7 @@ import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { runJsSandboxed } from '../lib/js-sandbox.js';
 import { needsWebSearch } from '../lib/search.js';
+import { classifySpecialty, routeForAgent } from '../lib/agent-council.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
 import { greetingDecision, tapStartsOwnVoice, micErrorMessage, isFatalMicError, voiceInputPath, pickRecorderMime, shouldStopRecording, SPEECH_RMS_THRESHOLD } from '../lib/voice-start.js';
@@ -68,8 +69,8 @@ const CHAMBERS = [
     { key: 'codex', icon: '📜', name: 'Codex', desc: 'Memory & lore', starters: ['What should I put in my Codex?', 'Help me design a character', 'How do I keep my world consistent?'] },
     { key: 'alchemist', icon: '⚗️', name: 'The Alchemist', desc: 'Coding & building', starters: ['Help me plan an app', 'Explain this code idea simply', 'What should I build first?'] },
     { key: 'geometer', icon: '📐', name: 'The Geometer', desc: 'Sacred geometry & math', starters: ['Explain sacred geometry simply', 'What is the golden ratio?', 'Teach me a math pattern in nature'] },
-    { key: 'inventor', icon: '⚡', name: 'The Inventor', desc: 'Tesla & future thinking', starters: ['Think like Tesla: where do I start?', 'Give me a future invention idea', 'How does wireless energy work?'] },
-    { key: 'herald', icon: '🎨', name: 'The Herald', desc: 'Design & promotion', starters: ['Help me promote my book', 'Ideas for a book cover', 'Write a short pitch for my project'] }
+    { key: 'inventor', icon: '🎬', name: 'The Inventor', desc: 'Creation — photos & video', starters: ['Create a video scene: ', 'Make a photo prompt for: ', 'Storyboard a 30-second promo for: '] },
+    { key: 'herald', icon: '🔎', name: 'The Herald', desc: 'Fast web search — cited', starters: ['Search the web: ', 'What is happening today with: ', 'Find the best price for: '] }
 ];
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -666,6 +667,7 @@ export default function Page() {
                 arc: proj?.arc || '',
                 codex: (proj?.codex || []).slice(0, 60).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 500) })),
                 seeker: registered ? { name: registered.name, plan: registered.plan } : undefined,
+                agentId: activeAgent?.id || '',
                 projectSummary: proj ? `outline ${proj.outline ? 'written' : 'not yet'}; chapters ${proj.chapters?.filter((c) => c.content).length || 0}/${proj.chapters?.length || 0} drafted${proj.chapters?.length ? ` (${proj.chapters.slice(0, 6).map((c) => c.title).join('; ')})` : ''}; Codex ${proj.codex?.length || 0} entries; plans ${(proj.plans || []).length}` : '',
                 ...extra
             })
@@ -1015,10 +1017,18 @@ export default function Page() {
         unlockAudio();
         speakAloud(agent.greeting, true, agent.rate);
     }
-    function workWithAgent(agent) {
+    function applyAgentRouting(agent) {
+        // Specialty routing in the hand: Herald/Judge turn Search on,
+        // task specialists turn Agent on, creation/writing keep search
+        // off so the work stays in the chamber (Jay 2026-12-20).
+        setSearchOn(agent.route.search === 'always');
+        setAgentOn(agent.route.agent === 'always');
+    }
+    function workWithAgent(agent, starter) {
         setActiveAgent(agent);
+        applyAgentRouting(agent);
         chooseChamber(agent.chamber);
-        setChatInput(agent.starter);
+        setChatInput(starter || agent.starter);
         setTimeout(() => document.getElementById('chat-input')?.focus({ preventScroll: true }), 300);
     }
 
@@ -1247,7 +1257,7 @@ export default function Page() {
         return results;
     }
 
-    async function runAgent(message, history) {
+    async function runAgent(message, history, agentOverride) {
         setBusy('agent');
         setAgentStatus('🤖 Thoth is planning…');
         setError('');
@@ -1256,7 +1266,7 @@ export default function Page() {
         let toolSources = [];
         try {
             const data = await apiGenerate('agent', project || blankProject(), {
-                message, history, chamber,
+                message, history, chamber: agentOverride?.chamber || chamber, agentId: agentOverride?.id || activeAgent?.id || '',
                 agentContext: {
                     chapters: (project?.chapters || []).map((c) => c.title),
                     codexNames: (project?.codex || []).map((e) => e.name),
@@ -1281,13 +1291,13 @@ export default function Page() {
         const results = await executeAgentActions(plan);
         setChat((prev) => [...prev, { role: 'thoth', text: plan.reply, actions: results, toolTrace, sources: toolSources }]);
         setBusy(''); setAgentStatus('');
-        speakAloud(plan.reply, false, activeAgent?.rate || 0.95);
+        speakAloud(plan.reply, false, agentOverride?.rate || activeAgent?.rate || 0.95);
     }
 
     // Streaming chat: words appear as Thoth thinks them. Creation light
     // plays only until the first words land. Falls back to plain JSON
     // generation if streaming is unavailable for any reason.
-    async function streamSpeak(message, history) {
+    async function streamSpeak(message, history, agentOverride) {
         setBusy('speak'); setError(''); setStreamingText('');
         const proj = project || blankProject();
         try {
@@ -1295,7 +1305,7 @@ export default function Page() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
                 body: JSON.stringify({
-                    mode: 'speak', stream: true, message, history, chamber, search: searchOn,
+                    mode: 'speak', stream: true, message, history, chamber: agentOverride?.chamber || chamber, agentId: agentOverride?.id || activeAgent?.id || '', search: searchOn || routeForAgent(agentOverride?.id || activeAgent?.id, message)?.search === true,
                     title: proj.title, type: proj.type, premise: proj.premise, style: proj.style, arc: proj.arc,
                     codex: (proj.codex || []).slice(0, 60).map((e) => ({ name: e.name, category: e.category, details: (e.details || '').slice(0, 500) })),
                     seeker: registered ? { name: registered.name, plan: registered.plan } : undefined,
@@ -1334,7 +1344,7 @@ export default function Page() {
             throw new Error('empty stream');
         } catch {
             setStreamingText(null);
-            return generate('speak', { message, history, chamber, search: searchOn }, true);
+            return generate('speak', { message, history, chamber: agentOverride?.chamber || chamber, agentId: agentOverride?.id || activeAgent?.id || '', search: searchOn || routeForAgent(agentOverride?.id || activeAgent?.id, message)?.search === true }, true);
         } finally {
             setStreamingText(null);
             setBusy('');
@@ -1370,19 +1380,36 @@ export default function Page() {
                 return reply;
             }
         }
+        // Council Leader routing: a mission given to the Leader is
+        // classified to its specialist (creation/writing/search/…)
+        // and that agent takes over the chat, chamber and toggles.
+        let routedAgent = activeAgent;
+        if (activeAgent?.id === 'council-leader') {
+            routedAgent = classifySpecialty(message);
+            if (routedAgent.id !== activeAgent.id) {
+                setActiveAgent(routedAgent);
+                setChamber(routedAgent.chamber);
+                applyAgentRouting(routedAgent);
+                setNotice(`👑 Council Leader assigned ${routedAgent.name} — ${routedAgent.specialty}.`);
+            }
+        }
+        const specialtyRoute = routeForAgent(routedAgent?.id, message);
         // Agent On must not swallow plain current-fact questions
         // ("2026 World Cup winner?"): those go to speak, where search
         // auto-triggers with sources — no toggle hunt (Jay, 2026-12-19).
-        // Real tasks still route to the agent via detectAgentIntent.
-        if ((agentOn && !needsWebSearch(message)) || detectAgentIntent(message)) {
-            await runAgent(message, history);
+        // Search specialists (Herald/Judge) likewise answer in speak
+        // with live cited search unless the task needs tools/actions.
+        const wantsAgent = detectAgentIntent(message)
+            || (agentOn && !needsWebSearch(message) && !specialtyRoute?.search);
+        if (wantsAgent) {
+            await runAgent(message, history, routedAgent);
             return '';
         }
-        const data = await streamSpeak(message, history);
+        const data = await streamSpeak(message, history, routedAgent);
         if (data?.warning) setNotice(data.warning);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
-        await speakAloud(reply, false, activeAgent?.rate || 0.95);
+        await speakAloud(reply, false, routedAgent?.rate || activeAgent?.rate || 0.95);
         return reply;
     }
 
@@ -1852,13 +1879,14 @@ export default function Page() {
                                 </div>
                             </div>
                             <div className="border-t border-white/10 bg-[#07080d]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
+                                {!cleanStage && activeAgent && (<p className="mx-auto mb-2 w-full max-w-3xl text-xs text-amber-200/90" role="status">𓂀 {activeAgent.name} · <strong>{activeAgent.specialty}</strong> · tools: {activeAgent.toolLabels.join(', ')}</p>)}
                                 {!cleanStage && (<div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
                                     <button type="button" aria-pressed={agentOn} onClick={() => setAgentOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${agentOn ? 'border-amber-300/70 bg-amber-300/15 text-amber-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🤖 Agent: {agentOn ? 'On — ask Thoth to DO something' : 'Off'}</button>
                                     <button type="button" aria-pressed={searchOn} onClick={() => setSearchOn((v) => !v)} className={`min-h-[40px] rounded-full border px-3.5 py-1.5 text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${searchOn ? 'border-teal-300/70 bg-teal-300/15 text-teal-100' : 'border-white/15 text-stone-300 hover:bg-white/5'}`}>🔎 Search the web: {searchOn ? 'On' : 'Off'}</button>
                                 </div>)}
                                 <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
                                     <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
-                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={cleanStage ? "Ask Thoth anything…" : agentOn ? "Give Thoth a task…" : "Ask Thoth…"} autoFocus={cleanStage} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
+                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={cleanStage ? "Ask Thoth anything…" : activeAgent ? `Give ${activeAgent.name} a task — ${activeAgent.specialty}…` : agentOn ? "Give Thoth a task…" : "Ask Thoth…"} autoFocus={cleanStage} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
                                     <button type="button" data-no-auto-greet className="btn btn-gold shrink-0 !min-h-[52px] !rounded-full !px-5 text-base font-bold" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
                                     <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
                                 </form>
