@@ -1,0 +1,105 @@
+openapi: 3.1.0
+info:
+  title: Thoth API
+  version: 0.1.0
+  description: |
+    REST API for Thoth (Jeremiah Johnson (Jay), UNLICENSED).
+    STATUS 2026-12-20: these are the app's own endpoints, live at the
+    server below except where x-status says otherwise. There are NO public
+    developer API keys yet — public calls are rate-limited, signed-in calls
+    use the session cookie/Bearer token, owner calls use x-thoth-owner-token.
+    Developer keys (thoth_live_…) are designed in docs/API-KEYS.md, not live.
+servers:
+  - url: https://thothscribe.masterjay7780.workers.dev
+security: []
+paths:
+  /api/health:
+    get:
+      summary: Health, brains, agents, gates (no secrets)
+      operationId: health
+      x-status: live
+      responses: { '200': { description: ok, version, gemini, workersAi, ensemble, agentCouncil, checkout, ownerAccess } }
+  /api/generate:
+    post:
+      summary: Chat / write / code / agent task (streaming SSE optional)
+      operationId: generate
+      x-status: live
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [speak, outline, chapter, alchemist, agent, tool_agent, organize_day] }
+                message: { type: string, description: speak/agent input }
+                agentId: { type: string, enum: [thoth-prime, scribe, codex, alchemist, geometer, inventor, herald, judge, keeper, council-leader] }
+                chamber: { type: string, enum: [speak, scribe, codex, alchemist, geometer, inventor, herald] }
+                search: { type: boolean, description: force Brave web search (Herald/Judge always) }
+                stream: { type: boolean, description: 'speak only; SSE meta/delta/done' }
+                history: { type: array, items: { type: object } }
+                title: { type: string }
+                premise: { type: string }
+                style: { type: string }
+                summary: { type: string }
+                previous: { type: string }
+                idea: { type: string }
+                dayText: { type: string, maxLength: 12000 }
+            examples:
+              herald: { summary: Fast cited search, value: { mode: speak, agentId: herald, message: 'Capital of France? Cite sources.' } }
+      responses:
+        '200': { description: 'text, source (gemini|workers-ai|tool|demo|…), searched?, sources?, agent?} or SSE stream' }
+        '400': { description: bad mode/JSON }
+        '403': { description: 'CSRF - cookie auth needs x-thoth-request 1' }
+        '429': { description: hourly live limit (owner token raises ceiling) }
+  /api/agent:
+    post:
+      summary: Autonomous outline agent (research + save chapters, signed-in saves)
+      x-status: live
+      responses: { '200': { description: agent result } }
+  /api/outline:
+    get: { summary: Get saved outline (signed-in), x-status: live, responses: { '200': { description: sections } } }
+    post: { summary: Save outline section (signed-in), x-status: live, responses: { '200': { description: saved } } }
+  /api/voice:
+    post:
+      summary: Text-to-speech (Deepgram Aura Zeus, mp3; browser-voice fallback)
+      x-status: live
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string } } } } } }
+      responses: { '200': { description: audio/mpeg }, '429': { description: voice limit, fallback browser }, '502': { description: voice resting, fallback browser } }
+  /api/transcribe:
+    post: { summary: Speech-to-text upload, x-status: live, responses: { '200': { description: transcript } } }
+  /api/render:
+    post:
+      summary: Inventor FLUX photo / 3-frame video pack
+      x-status: local-not-deployed
+      description: Built + tested locally 2026-12-20, awaiting Jay deploy approval. Not on live server yet.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { scene: { type: string }, count: { type: integer, enum: [1, 3] }, style: { type: string }, aspect: { type: string } } } } } }
+      responses: { '200': { description: 'ok, kind, images[{beat,prompt,dataUri}], model, seed}' }, '429': { description: render limit } }
+  /api/keeper:
+    get: { summary: Keeper everyday capabilities + email/calendar connect readiness, x-status: local-not-deployed, responses: { '200': { description: keeper health + capabilities } } }
+    post:
+      summary: Keeper deterministic everyday tools (no send/book/call)
+      x-status: local-not-deployed
+      description: 'Actions: capabilities, classify, email_triage (pasted text), appointment (.ics + Google Calendar draft), call_script, task_plan. Direct Gmail/Calendar actions remain per-user OAuth + approval gated.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action], properties: { action: { type: string, enum: [capabilities, classify, email_triage, appointment, call_script, task_plan] } } } } } }
+      responses: { '200': { description: draft/plan result }, '400': { description: missing input } }
+  /api/connect/google:
+    get: { summary: Start per-user Google email/calendar OAuth, x-status: 'off-by-design', description: '503 honest refusal until Google developer app + verification + secrets; paste/import works now.', responses: { '302': { description: Google consent }, '503': { description: not switched on } } }
+  /api/signup:
+    post: { summary: Join / pre-subscribe (no card, checkout off), x-status: live, responses: { '200': { description: registered } } }
+  /api/account:
+    post: { summary: Register / sign in / cloud save (HttpOnly session cookie), x-status: live, responses: { '200': { description: session } } }
+  /api/files:
+    get: { summary: List vault files (signed-in), x-status: live, responses: { '200': { description: files } } }
+    post: { summary: Upload to R2 vault (signed-in), x-status: live, responses: { '201': { description: file } } }
+    delete: { summary: Delete vault file (signed-in, owner of file), x-status: live, responses: { '200': { description: deleted } } }
+  /api/owner:
+    get: { summary: Back office (signed-in allowlisted + owner key header), x-status: live, responses: { '200': { description: owner data }, '403': { description: locked } } }
+  /api/checkout:
+    post: { summary: Stripe checkout, x-status: 'off-by-design', description: 'Returns not-configured until Stripe secured + test purchase.', responses: { '200': { description: checkout not live } } }
+components:
+  securitySchemes:
+    sessionBearer: { type: http, scheme: bearer, description: Signed-in session token (or thoth_session HttpOnly cookie + x-thoth-request 1) }
+    ownerToken: { type: apiKey, in: header, name: x-thoth-owner-token, description: Jay owner-unlimited token, minted via owner door }
+    developerKeyPlanned: { type: apiKey, in: header, name: Authorization, description: 'PLANNED thoth_live_… keys — not issued yet, see API-KEYS.md' }

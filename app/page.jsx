@@ -7,6 +7,8 @@ import { TalkingAvatar } from '../components/talking-avatar.jsx';
 import { VaultPanel } from '../components/vault-panel.jsx';
 import { OwnerOffice } from '../components/owner-office.jsx';
 import { AgentCouncil, AgentFigure } from '../components/agent-council.jsx';
+import { InventorStudio } from '../components/inventor-studio.jsx';
+import { KeeperStudio } from '../components/keeper-studio.jsx';
 import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { runJsSandboxed } from '../lib/js-sandbox.js';
@@ -64,12 +66,12 @@ const CATEGORIES = ['Character', 'Place', 'Lore', 'Timeline', 'Theme', 'Note'];
 
 
 const CHAMBERS = [
-    { key: 'speak', icon: '🗣', name: 'Speak with Thoth', desc: 'Ask anything', starters: ['How do I start my book?', 'Explain sacred geometry simply', 'Help me plan an app', 'Give me a story idea'] },
+    { key: 'speak', icon: '🗣', name: 'Speak with Thoth', desc: 'Everyday life & tasks', starters: ['Plan my day: ', 'Help me budget this month', 'Draft a text to: ', 'Compare the best options for: ', 'What should I cook tonight?', 'Search the latest on: '] },
     { key: 'scribe', icon: '✍️', name: 'The Scribe', desc: 'Writing & manuscript', starters: ['Help me outline my book', 'Give me a story idea', 'How do I write a strong opening?', 'Help me name my chapters'] },
     { key: 'codex', icon: '📜', name: 'Codex', desc: 'Memory & lore', starters: ['What should I put in my Codex?', 'Help me design a character', 'How do I keep my world consistent?'] },
     { key: 'alchemist', icon: '⚗️', name: 'The Alchemist', desc: 'Coding & building', starters: ['Help me plan an app', 'Explain this code idea simply', 'What should I build first?'] },
     { key: 'geometer', icon: '📐', name: 'The Geometer', desc: 'Sacred geometry & math', starters: ['Explain sacred geometry simply', 'What is the golden ratio?', 'Teach me a math pattern in nature'] },
-    { key: 'inventor', icon: '🎬', name: 'The Inventor', desc: 'Creation — photos & video', starters: ['Create a video scene: ', 'Make a photo prompt for: ', 'Storyboard a 30-second promo for: '] },
+    { key: 'inventor', icon: '🎬', name: 'The Inventor', desc: 'Creation — photos & video', starters: ['Render a photo of: ', 'Render a video of: ', 'Storyboard a 30-second promo for: '] },
     { key: 'herald', icon: '🔎', name: 'The Herald', desc: 'Fast web search — cited', starters: ['Search the web: ', 'What is happening today with: ', 'Find the best price for: '] }
 ];
 
@@ -131,7 +133,7 @@ const CREATION_VIDEOS = {
     building: { src: '/videos/thoth-creating-building.mp4', poster: '/images/poster-thoth-creating-building.jpg', label: 'Thoth building — hands on the keys, code and design in light' },
     thinking: { src: '/videos/thoth-creating-thinking.mp4', poster: '/images/poster-thoth-creating-thinking.jpg', label: 'Thoth thinking — sacred geometry turning in gold light' },
     forging: { src: '/videos/thoth-creating-forging.mp4', poster: '/images/poster-thoth-creating-forging.jpg', label: 'Thoth forging — the armored keeper rising between the pyramids' },
-    consulting: { src: '/videos/thoth-creating-consulting.mp4', poster: '/images/poster-thoth-creating-consulting.jpg', label: 'Thoth consulting the Codex — rising from meditation in golden light' }
+    consulting: { src: '/videos/thoth-creating-consulting.mp4', poster: '/images/poster-thoth-creating-consulting.jpg', label: 'Thoth thinking it through in golden light' }
 };
 const CREATION_POOLS = {
     search: ['consulting', 'thinking'],
@@ -142,10 +144,10 @@ const CREATION_POOLS = {
 };
 const CREATION_LINES = {
     search: ['🔎 Searching the web of knowledge…', 'Consulting distant scrolls…', 'Weighing the sources in the balance…', 'Bringing back what is true…'],
-    agent: ['Forging your creation…', 'Hands in the light, work underway…', 'Building it step by step…', 'The Codex remembers every piece…'],
-    writing: ['Consulting the Codex…', 'The Scribe dips his reed in light…', 'Words gathering like stars…', 'Shaping the next passage…'],
+    agent: ['Working your task…', 'Hands in the light, work underway…', 'Building it step by step…', 'Almost there…'],
+    writing: ['Writing it alive…', 'The Scribe dips his reed in light…', 'Words gathering like stars…', 'Shaping the next passage…'],
     building: ['The Alchemist is at the forge…', 'Turning idea into working form…', 'Code and design in golden light…', 'Assembling the creation…'],
-    thinking: ['Consulting the Codex…', 'Turning the question in the light…', 'Tracing the pattern beneath it…', 'Gathering wisdom for you…']
+    thinking: ['Thinking it through…', 'Turning the question in the light…', 'Working the answer…', 'Gathering what you need…']
 };
 
 function CreationLight({ context, settling = false }) {
@@ -220,6 +222,7 @@ export default function Page() {
     const [waitlistEmail, setWaitlistEmail] = useState('');
     const [waitlistDone, setWaitlistDone] = useState('');
     const [chatInput, setChatInput] = useState('');
+    const [inventorPrompt, setInventorPrompt] = useState('');
     const [voiceOn, setVoiceOn] = useState(true);
     const [searchOn, setSearchOn] = useState(false);
     const [agentOn, setAgentOn] = useState(false);
@@ -1282,7 +1285,7 @@ export default function Page() {
         }
         if (!plan) plan = demoAgentPlan(message, { title: project?.title });
         if (!plan) {
-            const reply = 'I could not turn that into a task I can do inside the app yet. I can create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export — try one of the 🤖 starter tasks.';
+            const reply = 'I could not turn that into a task I can do inside the app yet. I can plan your day and money, draft messages, search current facts, create projects and plans, write, and export — tell me the job plainly and I will do it.';
             setChat((prev) => [...prev, { role: 'thoth', text: reply, actions: [] }]);
             setBusy(''); setAgentStatus('');
             speakAloud(reply, false, activeAgent?.rate || 0.95);
@@ -1392,6 +1395,24 @@ export default function Page() {
                 applyAgentRouting(routedAgent);
                 setNotice(`👑 Council Leader assigned ${routedAgent.name} — ${routedAgent.specialty}.`);
             }
+        }
+        // Inventor renders for real: a render ask typed in chat goes
+        // straight to the studio (FLUX photo / 3-frame video), not to
+        // a text pack. Pack/storyboard asks still go to the brain.
+        const renderAsk = message.match(/\b(render|make|create|generate|draw|paint)\b[^.]{0,40}\b(photo|picture|image|video|reel|poster|cover)\b/i)
+            && !/\b(prompt|storyboard|script|pack|shot list)\b/i.test(message);
+        if (renderAsk && (routedAgent?.id === 'inventor' || chamber === 'inventor' || !routedAgent)) {
+            const inventor = routedAgent?.id === 'inventor' ? routedAgent : classifySpecialty('create a video scene');
+            setActiveAgent(inventor);
+            setChamber('inventor');
+            applyAgentRouting(inventor);
+            const scene = message.replace(/^\s*(please\s+)?(render|make|create|generate|draw|paint)\s+(me\s+)?(a\s+|an\s+)?(photo|picture|image|video|reel|poster|cover)(\s+of|\s+for|:)?\s*/i, '').trim() || message;
+            setInventorPrompt(scene);
+            setNotice('🎬 The Inventor is rendering — watch the studio panel below the chat.');
+            setTimeout(() => window.dispatchEvent(new CustomEvent('thoth-inventor-render', {
+                detail: { scene, count: /\b(video|reel)\b/i.test(message) ? 3 : 1 }
+            })), 350);
+            return '';
         }
         const specialtyRoute = routeForAgent(routedAgent?.id, message);
         // Agent On must not swallow plain current-fact questions
@@ -1743,7 +1764,7 @@ export default function Page() {
                     {[['manuscript', '✍️ Manuscript studio'], ['codex', '📜 Codex panel'], ['alchemist', '⚗️ Alchemist panel']].map(([key, label]) => (
                         <button key={key} type="button" onClick={() => openTool(key)} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">{label}</button>
                     ))}
-                    <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📅 Organize my day</button>
+                    <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🧭 Keeper — everyday life</button>
                     <button type="button" onClick={() => openTool('vault')} aria-pressed={view === 'vault'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'vault' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📁 My Vault — my files</button>
                     <button type="button" onClick={() => openTool('front')} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🏢 Front office — plain Thoth</button>
                     <button type="button" onClick={() => openTool('office')} aria-pressed={view === 'office'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'office' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🔐 Back office — owner data</button>
@@ -1785,7 +1806,7 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '📅 Organize my day' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'organize' ? '🧭 Keeper — everyday life' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
                     <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playClonedGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
@@ -1878,6 +1899,21 @@ export default function Page() {
                                     {creationLightOn && settlingCtx && !(busy === 'speak' || busy === 'agent') && <CreationLight context={settlingCtx} settling />}
                                 </div>
                             </div>
+                            {!cleanStage && activeAgent?.id === 'keeper' && (
+                                <div className="border-t border-amber-300/25 bg-black px-4 py-4 sm:px-8">
+                                    <div className="mx-auto w-full max-w-3xl">
+                                        <KeeperStudio compact />
+                                    </div>
+                                </div>
+                            )}
+                            {!cleanStage && (activeAgent?.id === 'inventor' || chamber === 'inventor') && (
+                                <div className="border-t border-amber-300/25 bg-black px-4 py-4 sm:px-8">
+                                    <div className="mx-auto w-full max-w-3xl">
+                                        <InventorStudio prompt={inventorPrompt} setPrompt={setInventorPrompt} ownerHeaders={ownerHeaders}
+                                            onRendered={(text) => { setChat((prev) => [...prev, { role: 'thoth', text }]); speakAloud(text, false, 0.98); }} />
+                                    </div>
+                                </div>
+                            )}
                             <div className="border-t border-white/10 bg-[#07080d]/95 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-8">
                                 {!cleanStage && activeAgent && (<p className="mx-auto mb-2 w-full max-w-3xl text-xs text-amber-200/90" role="status">𓂀 {activeAgent.name} · <strong>{activeAgent.specialty}</strong> · tools: {activeAgent.toolLabels.join(', ')}</p>)}
                                 {!cleanStage && (<div className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap gap-2">
@@ -1886,7 +1922,7 @@ export default function Page() {
                                 </div>)}
                                 <form className="mx-auto flex w-full max-w-3xl items-end gap-2" onSubmit={sendChat}>
                                     <label htmlFor="chat-input" className="sr-only">Ask Thoth</label>
-                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={cleanStage ? "Ask Thoth anything…" : activeAgent ? `Give ${activeAgent.name} a task — ${activeAgent.specialty}…` : agentOn ? "Give Thoth a task…" : "Ask Thoth…"} autoFocus={cleanStage} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
+                                    <input id="chat-input" className="field !min-h-[52px] min-w-0 grow !rounded-full !px-4" placeholder={cleanStage ? "Ask Thoth anything — day, money, messages, work, create…" : activeAgent ? `Give ${activeAgent.name} a task — ${activeAgent.specialty}…` : agentOn ? "Give Thoth a task…" : "Ask Thoth…"} autoFocus={cleanStage} value={chatInput} onChange={(e) => setChatInput(e.target.value)} />
                                     <button type="button" data-no-auto-greet className="btn btn-gold shrink-0 !min-h-[52px] !rounded-full !px-5 text-base font-bold" onClick={listen} disabled={listening} aria-label="Talk to Thoth with your voice">{listening ? '🎙 Listening…' : '🎙 Talk'}</button>
                                     <button type="submit" className="btn btn-gold shrink-0 !px-4" disabled={!!busy || !chatInput.trim()}>Ask</button>
                                 </form>
@@ -1902,7 +1938,7 @@ export default function Page() {
                     {view === 'organize' && (
                         <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
                             <div className="mx-auto flex w-full max-w-3xl flex-col">
-                                <h1 className="text-center !text-4xl text-amber-50">📅 Organize my day</h1>
+                                <h1 className="text-center !text-4xl text-amber-50">🧭 Keeper — organize my day</h1>
                                 <p className="mt-3 text-center text-stone-300">Paste your emails or calendar notes and Thoth will build your day: <strong className="text-amber-100">priorities, timeline, replies you owe, deadlines, and action items</strong> — then save it as a plan you can follow.</p>
                                 <p className="mt-3 rounded-2xl border border-teal-300/30 bg-teal-300/[0.07] px-4 py-3 text-sm leading-relaxed text-teal-100">🔒 <strong>Your email stays yours.</strong> Today you paste or import it yourself; the text is processed only to build your plan and is <strong>not stored on the server</strong> beyond that request. Thoth will <strong>never ask for your password</strong>. Connecting your own Gmail with your permission is coming soon — paste works right now, for any user.</p>
                                 <label htmlFor="day-text" className="label mt-6">Your emails / calendar notes</label>
@@ -1927,6 +1963,7 @@ export default function Page() {
                                         {daySaved && <p className="mt-5 rounded-xl border border-teal-300/30 bg-teal-300/[0.07] px-3 py-2.5 text-sm text-teal-100">Saved as a task plan + Codex note on “{project?.title}”. Ask Thoth in chat to turn any item into a draft, a plan, or a next step — he handles tasks to completion.</p>}
                                     </section>
                                 )}
+                                <div className="mt-6"><KeeperStudio /></div>
                             </div>
                         </div>
                     )}
