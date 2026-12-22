@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateRenderInput, buildRenderPrompts, videoPack, classifyRenderError, extractImageBase64, renderHealth, IMAGE_MODEL } from '../lib/render.js';
+import { validateRenderInput, buildRenderPrompts, videoPack, classifyRenderError, extractImageBase64, hordePayload, extractHordeImage, renderHealth, IMAGE_MODEL } from '../lib/render.js';
 import { brainHealth } from '../lib/health.js';
 
 test('render input: defaults, clamps, rejects empty/blocked', () => {
@@ -49,7 +49,7 @@ test('health reports inventor render readiness + version marker', () => {
     assert.equal(h.photo.model, IMAGE_MODEL);
     assert.equal(h.video.kind, 'creation-light-video');
     const brain = brainHealth({ AI: {} });
-    assert.match(brain.version, /\+inventor-render\+everyday-first\+free-brains\+keeper-everyday$/);
+    assert.match(brain.version, /\+inventor-render\+everyday-first\+free-brains\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback$/);
     assert.equal(brain.readiness.inventorRender.photo.ready, true);
 });
 
@@ -60,4 +60,19 @@ test('extractImageBase64 accepts every Workers AI result shape', () => {
     assert.equal(extractImageBase64(new Uint8Array([104, 105])), Buffer.from('hi').toString('base64'));
     assert.equal(extractImageBase64(null), '');
     assert.equal(extractImageBase64({}), '');
+});
+
+test('live render failures: seed rejection + neuron exhaustion classify honestly', () => {
+    assert.equal(classifyRenderError(new Error("5006: Additional or unevaluated properties '/seed' at '/' not allowed")).code, 'invalid_model_params');
+    assert.equal(classifyRenderError(new Error('4006: you have used up your daily free allocation of 10,000 neurons')).code, 'quota_or_capacity');
+});
+
+test('AI Horde fallback payload is anonymous-safe and extractable', () => {
+    const p = hordePayload('about bugs', { style: 'cinematic', aspect: 'portrait', seed: 7 });
+    assert.equal(p.nsfw, false);
+    assert.equal(p.censor_nsfw, true);
+    assert.deepEqual([p.params.width, p.params.height], [512, 768]);
+    assert.deepEqual(p.models, ['stable_diffusion']);
+    assert.equal(extractHordeImage({ generations: [{ img: 'https://example.test/x.webp', model: 'stable_diffusion' }] }).model, 'stable_diffusion');
+    assert.equal(extractHordeImage({ generations: [] }), null);
 });
