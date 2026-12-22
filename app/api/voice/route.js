@@ -12,7 +12,7 @@ import { sessionTokenFromRequest, csrfOk, ownerTokenFromRequest } from '../../..
 import { sessionEmail } from '../../../lib/account.js';
 import { kvBinding } from '../../../lib/kv.js';
 import { verifyOwnerToken, OWNER_TOKEN_HEADER, OWNER_RATE_LIMIT_PER_HOUR } from '../../../lib/owner-access.js';
-import { cleanForSpeech as cleanVoiceText, classifyVoiceError, VOICE_CHUNK_CHARS } from '../../../lib/voice-output.js';
+import { cleanForSpeech as cleanVoiceText, classifyVoiceError, VOICE_CHUNK_CHARS, THOTH_VOICE_PROFILE } from '../../../lib/voice-output.js';
 const MAX_CHARS = VOICE_CHUNK_CHARS; // Aura ~1,364 Neurons/1k chars vs 10k/day shared pool
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map();
@@ -71,11 +71,11 @@ export async function POST(request) {
         return Response.json({ error: 'Voice limit reached for this hour.', fallback: 'browser' }, { status: 429 });
     }
 
-    const model = process.env.THOTH_VOICE_MODEL || '@cf/deepgram/aura-1';
-    const speaker = process.env.THOTH_VOICE_SPEAKER || 'zeus';
+    const model = process.env.THOTH_VOICE_MODEL || THOTH_VOICE_PROFILE.model;
+    const speaker = process.env.THOTH_VOICE_SPEAKER || THOTH_VOICE_PROFILE.speaker;
     const vault = vaultStatus(env).ready ? env.THOTH_VAULT : null;
     const cacheParts = { text, model, speaker };
-    if (vault) { try { const hit = await getCachedVoice(vault, 'voice-cache@thoth.local', cacheParts); if (hit) return new Response(hit.body, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'hit','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker } }); } catch {} }
+    if (vault) { try { const hit = await getCachedVoice(vault, 'voice-cache@thoth.local', cacheParts); if (hit) return new Response(hit.body, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'hit','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker,'X-Thoth-Voice-Profile':THOTH_VOICE_PROFILE.id } }); } catch {} }
     try {
         const result = await ai.run(
             model,
@@ -93,7 +93,7 @@ export async function POST(request) {
         }
         if (!audio || audio.byteLength < 800) throw new Error('TTS returned empty audio');
         if (vault) { try { await putCachedVoice(vault, 'voice-cache@thoth.local', cacheParts, audio); } catch {} }
-        return new Response(audio, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'miss','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker,'X-Thoth-Voice-Chars':String(text.length) } });
+        return new Response(audio, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'miss','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker,'X-Thoth-Voice-Profile':THOTH_VOICE_PROFILE.id,'X-Thoth-Voice-Chars':String(text.length) } });
     } catch (error) {
         const code = classifyVoiceError(error);
         return Response.json(

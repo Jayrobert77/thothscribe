@@ -34,7 +34,7 @@ test('capability outline is honest: live drafts vs connect/approval gates', () =
     assert.equal(h.calls.canPlaceCalls, false);
     assert.match(keeperPromptBlock(), /Never claim an external action happened/);
     const health = brainHealth({ AI: {} });
-    assert.match(health.version, /\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback\+top-bottom-audit\+voice-outcomes$/);
+    assert.match(health.version, /\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback\+top-bottom-audit\+voice-outcomes\+same-voice$/);
     assert.equal(health.readiness.keeper.agent, 'keeper');
 });
 

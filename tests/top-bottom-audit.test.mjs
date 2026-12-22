@@ -70,5 +70,5 @@ test('health owner note distinguishes configured from unlocked', () => {
     const health = brainHealth({ THOTH_OWNER_KEY: 'x'.repeat(20), THOTH_OWNER_EMAILS: 'jay@example.com' });
     assert.equal(health.readiness.ownerOffice.configured, true);
     assert.match(health.readiness.ownerOffice.note, /configured; Jay unlocks/);
-    assert.match(health.version, /\+top-bottom-audit\+voice-outcomes$/);
+    assert.match(health.version, /\+top-bottom-audit\+voice-outcomes\+same-voice$/);
 });

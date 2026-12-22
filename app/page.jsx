@@ -19,7 +19,7 @@ import { classifySpecialty, routeForAgent } from '../lib/agent-council.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
 import { openingGreeting, OPENING_HEADLINE, OPENING_INTRO } from '../lib/greeting.js';
-import { chunkForSpeech, cleanForSpeech, normalizationGain, BROWSER_CHUNK_CHARS } from '../lib/voice-output.js';
+import { chunkForSpeech, cleanForSpeech, normalizationGain, BROWSER_CHUNK_CHARS, THOTH_VOICE_PROFILE } from '../lib/voice-output.js';
 import { greetingDecision, tapStartsOwnVoice, micErrorMessage, isFatalMicError, voiceInputPath, pickRecorderMime, shouldStopRecording, SPEECH_RMS_THRESHOLD } from '../lib/voice-start.js';
 
 const SAMPLE_INBOX = `From: Maria Chen <maria@brightpath.example>
@@ -258,6 +258,14 @@ export default function Page() {
     const audioCtxRef = useRef(null);
     const speechGenerationRef = useRef(0);
     const utteranceRef = useRef(null);
+    // Same-voice lock (Jay 2026-12-21): the first voice that actually
+    // speaks in a session is the voice for the whole session. The exact
+    // browser voice object is cached so a later voiceschanged/list-order
+    // change cannot swap the reply voice away from the opening; and if
+    // the opening had to use browser fallback, replies stay on that same
+    // browser voice instead of jumping to Aura mid-session.
+    const browserVoiceRef = useRef(null);
+    const voiceSourceRef = useRef(''); // '' | 'server' | 'browser'
     const speechPrimedRef = useRef(false);
     const greetedRef = useRef(false);
     const greetingBusyRef = useRef(false);
@@ -831,7 +839,7 @@ export default function Page() {
         });
     }
 
-    async function browserSpeak(cleanText, rate = 0.95, generation = speechGenerationRef.current) {
+    async function browserSpeak(cleanText, generation = speechGenerationRef.current) {
         if (!window.speechSynthesis) return false;
         const chunks = chunkForSpeech(cleanText, BROWSER_CHUNK_CHARS);
         if (!chunks.length) return false;
@@ -845,15 +853,23 @@ export default function Page() {
             });
             voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
         }
-        const deep = voices.find((v) => /male|david|daniel|george|arthur|brian|fred|alex/i.test(v.name)) || voices[0];
+        // Reuse the exact opening browser voice all session; only pick
+        // (same deep-voice preference as before) when none is locked yet.
+        let deep = browserVoiceRef.current
+            ? voices.find((v) => v.voiceURI === browserVoiceRef.current.voiceURI && v.name === browserVoiceRef.current.name)
+            : null;
+        if (!deep) {
+            deep = voices.find((v) => /male|david|daniel|george|arthur|brian|fred|alex/i.test(v.name)) || voices[0] || null;
+            if (deep) browserVoiceRef.current = deep;
+        }
         for (const chunk of chunks) {
             if (generation !== speechGenerationRef.current) return false;
             await new Promise((resolve) => {
                 const utter = new SpeechSynthesisUtterance(chunk);
                 utteranceRef.current = utter; // prevent GC dropping callbacks
-                utter.volume = 1;
-                utter.rate = Math.max(0.82, Math.min(1.05, rate));
-                utter.pitch = 0.85;
+                utter.volume = THOTH_VOICE_PROFILE.volume;
+                utter.rate = THOTH_VOICE_PROFILE.rate;
+                utter.pitch = THOTH_VOICE_PROFILE.pitch;
                 utter.lang = deep?.lang || 'en-US';
                 if (deep) utter.voice = deep;
                 utter.onboundary = () => { mouthRef.current = { level: 0.16 + Math.random() * 0.14, at: performance.now() }; };
@@ -879,7 +895,7 @@ export default function Page() {
         return generation === speechGenerationRef.current;
     }
 
-    async function playServerChunk(blob, rate, generation) {
+    async function playServerChunk(blob, generation) {
         try {
             const ctx = unlockAudio();
             if (!ctx) throw new Error('no audio context');
@@ -901,7 +917,7 @@ export default function Page() {
             }
             const rms = count ? Math.sqrt(sum / count) : 0;
             if (peak < 0.003) throw new Error('silent server audio');
-            const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
+            const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = THOTH_VOICE_PROFILE.rate; // opening rate, every reply
             const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 1.6;
             const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 3000; presence.Q.value = 1.0; presence.gain.value = 2.4;
             const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7500; top.gain.value = -0.7;
@@ -924,7 +940,7 @@ export default function Page() {
                 const finish = () => { if (!settled) { settled = true; stopAvatar(); resolve(); } };
                 audioRef.current = { pause: () => { try { src.stop(); } catch { /* done */ } finish(); } };
                 src.onended = finish;
-                setTimeout(finish, (buf.duration / Math.max(rate, 0.5)) * 1000 + 2500);
+                setTimeout(finish, (buf.duration / THOTH_VOICE_PROFILE.rate) * 1000 + 2500);
                 src.start();
             });
             return generation === speechGenerationRef.current;
@@ -938,7 +954,7 @@ export default function Page() {
         }
     }
 
-    async function speakAloud(text, force = false, rate = 0.95) {
+    async function speakAloud(text, force = false) {
         if ((!voiceOnRef.current && !force) || typeof window === 'undefined') return;
         const cleanText = cleanForSpeech(text);
         if (!cleanText) return;
@@ -948,6 +964,11 @@ export default function Page() {
         setSpeaking(true);
         try {
             const chunks = chunkForSpeech(cleanText);
+            // Opening used browser fallback: stay on that same voice.
+            if (voiceSourceRef.current === 'browser') {
+                await browserSpeak(cleanText, generation);
+                return;
+            }
             for (let i = 0; i < chunks.length; i++) {
                 if (generation !== speechGenerationRef.current) return;
                 try {
@@ -960,11 +981,13 @@ export default function Page() {
                     if (!res.ok) throw new Error('server voice unavailable');
                     const blob = await res.blob();
                     if (blob.size < 800) throw new Error('empty audio');
-                    await playServerChunk(blob, rate, generation);
+                    await playServerChunk(blob, generation);
+                    voiceSourceRef.current = 'server';
                 } catch {
                     // Aura quota/provider failure must not silence Thoth:
                     // speak this and every remaining chunk in browser voice.
-                    await browserSpeak(chunks.slice(i).join(' '), rate, generation);
+                    voiceSourceRef.current = 'browser';
+                    await browserSpeak(chunks.slice(i).join(' '), generation);
                     break;
                 }
             }
@@ -1107,7 +1130,7 @@ export default function Page() {
     function talkAgent(agent) {
         setActiveAgent(agent);
         unlockAudio();
-        speakAloud(agent.greeting, true, agent.rate);
+        speakAloud(agent.greeting, true);
     }
     function applyAgentRouting(agent) {
         // Specialty routing in the hand: Herald/Judge turn Search on,
@@ -1379,13 +1402,13 @@ export default function Page() {
             const reply = 'I could not turn that into a task I can do inside the app yet. I can plan your day and money, draft messages, search current facts, create projects and plans, write, and export — tell me the job plainly and I will do it.';
             setChat((prev) => [...prev, { role: 'thoth', text: reply, actions: [] }]);
             setBusy(''); setAgentStatus('');
-            speakAloud(reply, false, activeAgent?.rate || 0.95);
+            speakAloud(reply, false);
             return;
         }
         const results = await executeAgentActions(plan);
         setChat((prev) => [...prev, { role: 'thoth', text: plan.reply, actions: results, toolTrace, sources: toolSources }]);
         setBusy(''); setAgentStatus('');
-        speakAloud(plan.reply, false, agentOverride?.rate || activeAgent?.rate || 0.95);
+        speakAloud(plan.reply, false);
     }
 
     // Streaming chat: words appear as Thoth thinks them. Creation light
@@ -1521,7 +1544,7 @@ export default function Page() {
         if (data?.warning) setNotice(data.warning);
         const reply = data?.text || 'The chamber is quiet for a moment — check your connection and speak again.';
         setChat((prev) => [...prev, { role: 'thoth', text: reply, sources: data?.sources || [] }]);
-        await speakAloud(reply, false, routedAgent?.rate || activeAgent?.rate || 0.95);
+        await speakAloud(reply, false);
         return reply;
     }
 
@@ -2006,7 +2029,7 @@ export default function Page() {
                                 <div className="border-t border-amber-300/25 bg-black px-4 py-4 sm:px-8">
                                     <div className="mx-auto w-full max-w-3xl">
                                         <InventorStudio prompt={inventorPrompt} setPrompt={setInventorPrompt} ownerHeaders={ownerHeaders} account={account}
-                                            onRendered={(text) => { setChat((prev) => [...prev, { role: 'thoth', text }]); speakAloud(text, false, 0.98); }} />
+                                            onRendered={(text) => { setChat((prev) => [...prev, { role: 'thoth', text }]); speakAloud(text, false); }} />
                                     </div>
                                 </div>
                             )}
