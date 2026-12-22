@@ -49,7 +49,7 @@ test('health reports inventor render readiness + version marker', () => {
     assert.equal(h.photo.model, IMAGE_MODEL);
     assert.equal(h.video.kind, 'creation-light-video');
     const brain = brainHealth({ AI: {} });
-    assert.match(brain.version, /\+inventor-render\+everyday-first\+free-brains\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback$/);
+    assert.match(brain.version, /\+inventor-render\+everyday-first\+free-brains\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback$/);
     assert.equal(brain.readiness.inventorRender.photo.ready, true);
 });
 
@@ -64,7 +64,7 @@ test('extractImageBase64 accepts every Workers AI result shape', () => {
 
 test('live render failures: seed rejection + neuron exhaustion classify honestly', () => {
     assert.equal(classifyRenderError(new Error("5006: Additional or unevaluated properties '/seed' at '/' not allowed")).code, 'invalid_model_params');
-    assert.equal(classifyRenderError(new Error('4006: you have used up your daily free allocation of 10,000 neurons')).code, 'quota_or_capacity');
+    assert.equal(classifyRenderError(new Error('4006: you have used up your daily free allocation of 10,000 neurons, please upgrade to Cloudflare Workers Paid plan')).code, 'quota_or_capacity');
 });
 
 test('AI Horde fallback payload is anonymous-safe and extractable', () => {

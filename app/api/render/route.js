@@ -63,6 +63,29 @@ function bytesToBase64(bytes) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Pollinations Classic fallback: free, no key, Sana model, one image
+// per 45s per IP. Prompt travels in the public URL, so health/UI
+// label it. Sequential frames respect the pacing rule.
+async function pollinationsRender(input, prompts) {
+    const sizes = { portrait: [512, 768], square: [768, 768], landscape: [768, 512] };
+    const [width, height] = sizes[input.aspect] || sizes.portrait;
+    const images = [];
+    for (let i = 0; i < prompts.length; i++) {
+        if (i > 0) await sleep(46000);
+        const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompts[i].prompt)}?width=${width}&height=${height}&seed=${(input.seed + i) % 1000000}&safe=true`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(90000) });
+        const mime = res.headers.get('content-type')?.split(';')[0] || '';
+        if (!res.ok || !mime.startsWith('image/')) {
+            const text = await res.text().catch(() => '');
+            throw new Error(`Pollinations failed (${res.status}): ${text.replace(/\s+/g, ' ').slice(0, 180)}`);
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        if (bytes.length < 5000) throw new Error('Pollinations returned a placeholder-sized image.');
+        images.push({ beat: prompts[i].beat, prompt: prompts[i].prompt, dataUri: `data:${mime};base64,${bytesToBase64(bytes)}`, mime });
+    }
+    return { images, model: 'Pollinations Classic · Sana' };
+}
+
 // AI Horde fallback: submit all frames first, then poll in parallel.
 // Anonymous community queue can be slow, so cap the wait and report
 // the real queue error instead of hanging or faking an image.
@@ -164,10 +187,20 @@ export async function POST(request) {
             return Response.json({ ok: false, code: c.code, error: c.error, detail: fallbackFrom }, { status: c.status });
         }
         try {
-            const fallback = await hordeRender(env, input, prompts);
+            let fallback;
+            try {
+                fallback = await pollinationsRender(input, prompts);
+                provider = 'pollinations';
+            } catch (pollErr) {
+                try {
+                    fallback = await hordeRender(env, input, prompts);
+                    provider = 'ai-horde';
+                } catch (hordeErr) {
+                    throw new Error(`${String(pollErr?.message || pollErr)} | ${String(hordeErr?.message || hordeErr)}`);
+                }
+            }
             images = fallback.images;
             model = fallback.model;
-            provider = 'ai-horde';
         } catch (fallbackErr) {
             const detail = `${fallbackFrom} | fallback: ${String(fallbackErr?.message || fallbackErr || '').replace(/\s+/g, ' ').slice(0, 240)}`;
             return Response.json({ ok: false, code: c.code, error: c.error, detail }, { status: c.status });
@@ -201,7 +234,7 @@ export async function POST(request) {
         seed: input.seed,
         style: input.style,
         aspect: input.aspect,
-        neuronsEst: provider === 'ai-horde' ? 0 : NEURONS_PER_IMAGE_EST * images.length,
+        neuronsEst: provider !== 'cloudflare-workers-ai' ? 0 : NEURONS_PER_IMAGE_EST * images.length,
         images,
         savedToVault: saved,
         ...(input.count === 3 ? { videoPack: videoPack(input) } : {})

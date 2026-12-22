@@ -170,7 +170,7 @@ export function InventorStudio({ prompt, setPrompt, ownerHeaders, onRendered }) 
             <p className="inventor-studio-title">🎬 The Inventor renders for real</p>
             <p className="inventor-studio-note">
                 Photo = a real FLUX image rendered in Thoth; if today&apos;s free Workers AI allowance is used up,
-                the free AI Horde community GPU network renders it instead and the result names that model.
+                a free fallback image network renders it instead and the result names that model.
                 Video = 3 rendered frames assembled into a downloadable video with motion + captions
                 (Workers AI has no text-to-video model yet — no fake claims).
             </p>
