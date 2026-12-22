@@ -19,6 +19,7 @@ import { classifySpecialty, routeForAgent } from '../lib/agent-council.js';
 import { sanitizeDayPlan, formatDayPlan } from '../lib/day.js';
 import { isIcsText, icsToDayNotes } from '../lib/ics.js';
 import { openingGreeting, OPENING_HEADLINE, OPENING_INTRO } from '../lib/greeting.js';
+import { chunkForSpeech, cleanForSpeech, normalizationGain, BROWSER_CHUNK_CHARS } from '../lib/voice-output.js';
 import { greetingDecision, tapStartsOwnVoice, micErrorMessage, isFatalMicError, voiceInputPath, pickRecorderMime, shouldStopRecording, SPEECH_RMS_THRESHOLD } from '../lib/voice-start.js';
 
 const SAMPLE_INBOX = `From: Maria Chen <maria@brightpath.example>
@@ -255,13 +256,16 @@ export default function Page() {
     const [greetingState, setGreetingState] = useState('waiting'); // waiting|speaking|done|blocked
     const [voiceNotice, setVoiceNotice] = useState('');
     const audioCtxRef = useRef(null);
+    const speechGenerationRef = useRef(0);
+    const utteranceRef = useRef(null);
+    const speechPrimedRef = useRef(false);
     const greetedRef = useRef(false);
     const greetingBusyRef = useRef(false);
     const voiceOnRef = useRef(true);
     const converseRef = useRef(false);
     const recRef = useRef(null);
     const [account, setAccount] = useState(null); // { email, name, plan }
-    const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' });
+    const [authForm, setAuthForm] = useState({ name: '', email: '', password: '', goal: '' });
     const [authBusy, setAuthBusy] = useState(false);
     const [cloudStatus, setCloudStatus] = useState('');
     const [cloudChoice, setCloudChoice] = useState(false); // cloud copy awaits Load-vs-Keep choice
@@ -431,11 +435,11 @@ export default function Page() {
         setAuthBusy(true);
         setCloudStatus(mode === 'register' ? 'Creating your account…' : 'Signing in…');
         try {
-            const data = await accountApi({ action: mode, name: authForm.name, email: authForm.email, password: authForm.password }, '');
+            const data = await accountApi({ action: mode, name: authForm.name, email: authForm.email, password: authForm.password, goal: authForm.goal }, '');
             rememberAccount(null); // session cookie set by the server
             setAccount(data.profile);
             setTimeout(() => speakAloud(openingGreeting({ name: data.profile?.name || '' }), true), 400);
-            setAuthForm({ name: '', email: '', password: '' });
+            setAuthForm({ name: '', email: '', password: '', goal: '' });
             if (mode === 'register' || !data.cloudSavedAt) {
                 cloudReadyRef.current = true;
                 setCloudStatus(mode === 'register'
@@ -760,6 +764,10 @@ export default function Page() {
             src.connect(ctx.destination);
             src.start(0);
             setVoiceUnlocked(true);
+            if (!speechPrimedRef.current && window.speechSynthesis) {
+                speechPrimedRef.current = true;
+                try { const prime = new SpeechSynthesisUtterance(' '); prime.volume = 0; window.speechSynthesis.speak(prime); } catch { /* ignore */ }
+            }
             return ctx;
         } catch { return null; }
     }
@@ -800,85 +808,171 @@ export default function Page() {
         } catch { return () => {}; }
     }
 
-    function browserSpeak(cleanText) {
-        return new Promise((resolve) => {
-            if (!window.speechSynthesis) { resolve(); return; }
-            window.speechSynthesis.cancel();
-            const utter = new SpeechSynthesisUtterance(cleanText.slice(0, 1200));
-            utter.rate = 0.92;
-            utter.pitch = 0.8;
-            const voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
-            const deep = voices.find((v) => /male|david|daniel|george|arthur|brian/i.test(v.name)) || voices[0];
-            if (deep) utter.voice = deep;
-            utter.onboundary = () => { mouthRef.current = { level: 0.16 + Math.random() * 0.14, at: performance.now() }; };
+    function playAudioElement(audio, stopAvatar = () => {}) {
+        return new Promise((resolve, reject) => {
             let settled = false;
-            const finish = () => { if (!settled) { settled = true; mouthRef.current = { level: 0, at: 0 }; resolve(); } };
-            utter.onend = finish;
-            utter.onerror = finish;
-            // Desktop Chrome sometimes never fires onend (paused queue /
-            // no voices loaded) — never let Talk hang on it.
-            setTimeout(finish, Math.min(20000, 2500 + cleanText.length * 90));
-            window.speechSynthesis.resume?.();
-            window.speechSynthesis.speak(utter);
+            const finish = (fn, value) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                stopAvatar();
+                try { URL.revokeObjectURL(audio.src); } catch { /* ignore */ }
+                fn(value);
+            };
+            const timer = setTimeout(() => finish(resolve), 45000);
+            audio.volume = 1;
+            audio.playsInline = true;
+            audio.preload = 'auto';
+            audio.onended = () => finish(resolve);
+            audio.onerror = () => finish(reject, new Error('audio element failed'));
+            audioRef.current = { pause: () => { try { audio.pause(); } catch { /* done */ } finish(resolve); } };
+            const started = audio.play();
+            if (started?.catch) started.catch((error) => finish(reject, error));
         });
     }
 
-    async function speakAloud(text, force = false, rate = 0.95) {
-        if ((!voiceOn && !force) || typeof window === 'undefined') return;
-        const cleanText = text.replace(/\n\nSources:[\s\S]*$/, '').replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim();
-        if (!cleanText) return;
-        try {
-            const res = await fetch('/api/voice', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
-                body: JSON.stringify({ text: cleanText.slice(0, 500) }),
-                signal: AbortSignal.timeout(10000)
+    async function browserSpeak(cleanText, rate = 0.95, generation = speechGenerationRef.current) {
+        if (!window.speechSynthesis) return false;
+        const chunks = chunkForSpeech(cleanText, BROWSER_CHUNK_CHARS);
+        if (!chunks.length) return false;
+        // iOS/Chrome may report no voices on first call; wait briefly.
+        let voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
+        if (!voices.length) {
+            await new Promise((resolve) => {
+                const done = () => resolve();
+                window.speechSynthesis.addEventListener?.('voiceschanged', done, { once: true });
+                setTimeout(done, 700);
             });
-            if (!res.ok) throw new Error('server voice unavailable');
-            const blob = await res.blob();
-            if (!blob.size) throw new Error('empty audio');
-            setSpeaking(true);
-            // Cinematic Thoth voice chain, matched to Jay's video reference
-            // (~96 Hz deep, temple reverb): pitch down, warm bass, soft top,
-            // generated-impulse reverb. Falls back to plain playback.
-            try {
-                const ctx = unlockAudio();
-                if (!ctx) throw new Error('no audio context');
-                if (ctx.state === 'suspended') {
-                    await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 800))]);
-                    if (ctx.state === 'suspended') throw new Error('audio locked until first tap');
-                }
-                const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-                const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
-                const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 3;
-                const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 3000; presence.Q.value = 1.1; presence.gain.value = 2;
-                const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7500; top.gain.value = -1.5;
-                const comp = ctx.createDynamicsCompressor();
-                comp.threshold.value = -18; comp.ratio.value = 2.5; comp.attack.value = 0.008; comp.release.value = 0.18;
-                const dry = ctx.createGain(); dry.gain.value = 0.92;
-                const wet = ctx.createGain(); wet.gain.value = 0.10;
-                const verb = ctx.createConvolver();
-                const irLen = Math.floor(ctx.sampleRate * 1.2);
-                const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
-                for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < irLen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 2.6); }
-                verb.buffer = ir;
-                src.connect(bass); bass.connect(presence); presence.connect(top); top.connect(comp);
-                comp.connect(dry); dry.connect(ctx.destination);
-                comp.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
-                const stopAvatar = feedAvatarAnalyser(ctx, comp);
-                audioRef.current = { pause: () => { stopAvatar(); try { src.stop(); } catch { /* done */ } } };
-                await new Promise((resolve) => { src.onended = resolve; src.start(); });
-                stopAvatar();
-            } catch {
-                const audio = new Audio(URL.createObjectURL(blob));
-                const stopAvatar = feedAvatarFromAudioElement(audio);
-                await playAudioElement(audio, stopAvatar);
+            voices = window.speechSynthesis.getVoices().filter((v) => v.lang?.startsWith('en'));
+        }
+        const deep = voices.find((v) => /male|david|daniel|george|arthur|brian|fred|alex/i.test(v.name)) || voices[0];
+        for (const chunk of chunks) {
+            if (generation !== speechGenerationRef.current) return false;
+            await new Promise((resolve) => {
+                const utter = new SpeechSynthesisUtterance(chunk);
+                utteranceRef.current = utter; // prevent GC dropping callbacks
+                utter.volume = 1;
+                utter.rate = Math.max(0.82, Math.min(1.05, rate));
+                utter.pitch = 0.85;
+                utter.lang = deep?.lang || 'en-US';
+                if (deep) utter.voice = deep;
+                utter.onboundary = () => { mouthRef.current = { level: 0.16 + Math.random() * 0.14, at: performance.now() }; };
+                let settled = false;
+                const finish = () => {
+                    if (settled) return;
+                    settled = true;
+                    clearInterval(resumeTimer);
+                    clearTimeout(timer);
+                    mouthRef.current = { level: 0, at: 0 };
+                    resolve();
+                };
+                utter.onend = finish;
+                utter.onerror = finish;
+                // Chrome can pause long utterances; short chunks + resume
+                // keep the outcome audible to the last sentence.
+                const resumeTimer = setInterval(() => { try { window.speechSynthesis.resume(); } catch { /* ignore */ } }, 5000);
+                const timer = setTimeout(finish, Math.min(30000, 3000 + chunk.length * 110));
+                try { window.speechSynthesis.resume?.(); window.speechSynthesis.speak(utter); }
+                catch { finish(); }
+            });
+        }
+        return generation === speechGenerationRef.current;
+    }
+
+    async function playServerChunk(blob, rate, generation) {
+        try {
+            const ctx = unlockAudio();
+            if (!ctx) throw new Error('no audio context');
+            if (ctx.state === 'suspended') {
+                await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 800))]);
+                if (ctx.state === 'suspended') throw new Error('audio locked until first tap');
             }
+            const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
+            if (!buf.duration || buf.duration < 0.15) throw new Error('empty decoded audio');
+            let peak = 0; let sum = 0; let count = 0;
+            for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+                const data = buf.getChannelData(ch);
+                const step = Math.max(1, Math.floor(data.length / 12000));
+                for (let i = 0; i < data.length; i += step) {
+                    const v = Math.abs(data[i]);
+                    if (v > peak) peak = v;
+                    sum += data[i] * data[i]; count++;
+                }
+            }
+            const rms = count ? Math.sqrt(sum / count) : 0;
+            if (peak < 0.003) throw new Error('silent server audio');
+            const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
+            const bass = ctx.createBiquadFilter(); bass.type = 'lowshelf'; bass.frequency.value = 110; bass.gain.value = 1.6;
+            const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 3000; presence.Q.value = 1.0; presence.gain.value = 2.4;
+            const top = ctx.createBiquadFilter(); top.type = 'highshelf'; top.frequency.value = 7500; top.gain.value = -0.7;
+            const comp = ctx.createDynamicsCompressor();
+            comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.16;
+            const master = ctx.createGain(); master.gain.value = normalizationGain(peak, rms);
+            const dry = ctx.createGain(); dry.gain.value = 1;
+            const wet = ctx.createGain(); wet.gain.value = 0.045;
+            const verb = ctx.createConvolver();
+            const irLen = Math.floor(ctx.sampleRate * 0.8);
+            const ir = ctx.createBuffer(2, irLen, ctx.sampleRate);
+            for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < irLen; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / irLen, 2.8); }
+            verb.buffer = ir;
+            src.connect(bass); bass.connect(presence); presence.connect(top); top.connect(comp); comp.connect(master);
+            master.connect(dry); dry.connect(ctx.destination);
+            master.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
+            const stopAvatar = feedAvatarAnalyser(ctx, master);
+            await new Promise((resolve) => {
+                let settled = false;
+                const finish = () => { if (!settled) { settled = true; stopAvatar(); resolve(); } };
+                audioRef.current = { pause: () => { try { src.stop(); } catch { /* done */ } finish(); } };
+                src.onended = finish;
+                setTimeout(finish, (buf.duration / Math.max(rate, 0.5)) * 1000 + 2500);
+                src.start();
+            });
+            return generation === speechGenerationRef.current;
         } catch {
-            setSpeaking(true);
-            await browserSpeak(cleanText);
+            if (generation !== speechGenerationRef.current) return false;
+            const audio = new Audio(URL.createObjectURL(blob));
+            audio.volume = 1;
+            const stopAvatar = feedAvatarFromAudioElement(audio);
+            await playAudioElement(audio, stopAvatar);
+            return generation === speechGenerationRef.current;
+        }
+    }
+
+    async function speakAloud(text, force = false, rate = 0.95) {
+        if ((!voiceOnRef.current && !force) || typeof window === 'undefined') return;
+        const cleanText = cleanForSpeech(text);
+        if (!cleanText) return;
+        const generation = ++speechGenerationRef.current;
+        try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+        try { audioRef.current?.pause(); } catch { /* ignore */ }
+        setSpeaking(true);
+        try {
+            const chunks = chunkForSpeech(cleanText);
+            for (let i = 0; i < chunks.length; i++) {
+                if (generation !== speechGenerationRef.current) return;
+                try {
+                    const res = await fetch('/api/voice', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', ...ownerHeaders() },
+                        body: JSON.stringify({ text: chunks[i] }),
+                        signal: AbortSignal.timeout(15000)
+                    });
+                    if (!res.ok) throw new Error('server voice unavailable');
+                    const blob = await res.blob();
+                    if (blob.size < 800) throw new Error('empty audio');
+                    await playServerChunk(blob, rate, generation);
+                } catch {
+                    // Aura quota/provider failure must not silence Thoth:
+                    // speak this and every remaining chunk in browser voice.
+                    await browserSpeak(chunks.slice(i).join(' '), rate, generation);
+                    break;
+                }
+            }
         } finally {
-            setSpeaking(false);
+            if (generation === speechGenerationRef.current) {
+                mouthRef.current = { level: 0, at: 0 };
+                setSpeaking(false);
+            }
         }
     }
 
@@ -896,8 +990,8 @@ export default function Page() {
     // blocks autoplay, report blocked and let the first tap anywhere
     // unlock and greet — no button hunt, and no voice quota spent on a
     // greeting nobody could hear.
-    async function playOpeningGreeting(auto = false) {
-        if (greetingBusyRef.current || greetedRef.current) return false;
+    async function playOpeningGreeting(auto = false, force = false) {
+        if (greetingBusyRef.current || (greetedRef.current && !force)) return false;
         greetingBusyRef.current = true;
         setGreetingState('speaking');
         try {
@@ -923,7 +1017,7 @@ export default function Page() {
         unlockAudio();
         setVoiceOn(true); voiceOnRef.current = true;
         try { localStorage.setItem(VOICE_KEY, 'on'); } catch { /* ignore */ }
-        playOpeningGreeting();
+        playOpeningGreeting(false, true);
     }
 
     // Automatic greeting: try on load (allowed in installed/engaged
@@ -985,7 +1079,7 @@ export default function Page() {
                 if (data.fields) setSignupErrors(data.fields);
                 throw new Error(data.error || 'Registration could not be saved just now. Please try again.');
             }
-            const record = { name: signup.name.trim(), email: signup.email.trim().toLowerCase(), plan: signup.plan, at: Date.now() };
+            const record = { name: signup.name.trim(), email: signup.email.trim().toLowerCase(), plan: signup.plan, goal: data.goal || signup.goal.trim(), department: data.department || 'front-office', receivedAt: data.receivedAt || null, at: Date.now() };
             try { localStorage.setItem(SIGNUP_KEY, JSON.stringify(record)); } catch { /* ignore */ }
             setRegistered(record);
             setSignupDone(record);
@@ -1037,7 +1131,7 @@ export default function Page() {
         if (toolTab === 'vault') { setView('vault'); setSidebarOpen(false); return; }
         if (toolTab === 'office') { setView('office'); setSidebarOpen(false); return; }
         if (toolTab === 'council') { setView('council'); setSidebarOpen(false); return; }
-        if (toolTab === 'front') { newConversation(); setSidebarOpen(false); return; }
+        if (toolTab === 'front') { setActiveAgent(null); setAgentOn(false); setSearchOn(false); newConversation(); setSidebarOpen(false); return; }
         if (['meet', 'pricing', 'signup'].includes(toolTab)) { setView(toolTab); setSidebarOpen(false); return; }
         setTab(toolTab);
         setView('studio');
@@ -1733,6 +1827,7 @@ export default function Page() {
                                 <input className="field w-full" autoComplete="name" placeholder="Your name (new accounts)" aria-label="Your name" value={authForm.name} onChange={(e) => setAuthForm({ ...authForm, name: e.target.value })} />
                                 <input className="field w-full" type="email" autoComplete="email" placeholder="you@example.com" aria-label="Email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} />
                                 <input className="field w-full" type="password" autoComplete="current-password" placeholder="Password (8+ characters)" aria-label="Password" value={authForm.password} onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} />
+                                <input className="field w-full" placeholder="Your goal — what should Thoth help you achieve? (new accounts)" aria-label="Your goal" maxLength={500} value={authForm.goal} onChange={(e) => setAuthForm({ ...authForm, goal: e.target.value })} />
                             </div>
                             <div className="mt-2 flex gap-2">
                                 <button type="button" className="btn btn-gold flex-1" disabled={authBusy} onClick={() => signInOrRegister('register')}>Create account</button>
@@ -1762,7 +1857,7 @@ export default function Page() {
                         <button key={key} type="button" onClick={() => openTool(key)} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">{label}</button>
                     ))}
                     <button type="button" onClick={() => openTool('mission')} aria-pressed={view === 'mission'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'mission' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🚀 Mission Control — paste anything</button>
-                    <button type="button" onClick={() => openTool('agent-tasks')} aria-pressed={view === 'agent-tasks'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'agent-tasks' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🗂️ Agent Tasks — draft &amp; approve</button>
+                    <button type="button" onClick={() => openTool('agent-tasks')} aria-pressed={view === 'agent-tasks'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'agent-tasks' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🗂️ Middle office — Agent Tasks</button>
                     <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🧭 Keeper — everyday life</button>
                     <button type="button" onClick={() => openTool('vault')} aria-pressed={view === 'vault'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'vault' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📁 My Vault — my files</button>
                     <button type="button" onClick={() => openTool('front')} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🏢 Front office — plain Thoth</button>
@@ -1806,11 +1901,12 @@ export default function Page() {
                 {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
                     <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'mission' ? '🚀 Mission Control' : view === 'agent-tasks' ? '🗂️ Agent Tasks — draft & approve' : view === 'organize' ? '🧭 Keeper — everyday life' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
-                    <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playOpeningGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
+                    <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { speechGenerationRef.current++; window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playOpeningGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
                     <button type="button" data-no-auto-greet className={`btn shrink-0 !px-3 !py-2 text-sm ${converseOn ? "btn-gold" : "btn-ghost"}`} onClick={toggleConverse} aria-pressed={converseOn}>{converseOn ? (listening ? "🎙 Listening… tap to stop" : speaking ? "🗣 Speaking… tap to stop" : "⏹ End") : "🗣 Talk"}</button>
                 </header>)}
+                    {!['organize','signup','studio'].includes(view) && (notice || error) && (<div className="border-b border-amber-300/30 bg-black px-4 py-2" role="status" aria-live="polite"><div className="mx-auto w-full max-w-5xl">{notice && <p className="text-sm text-teal-200">{notice}</p>}{error && <p className="text-sm text-red-300">{error}</p>}</div></div>)}
                     {view === 'chat' && (
                         <>
                             <div className={cleanStage ? "relative flex-1 overflow-hidden bg-black" : "flex-1 overflow-y-auto px-4 py-6 sm:px-8"} aria-live="polite">
@@ -1899,17 +1995,17 @@ export default function Page() {
                                     {creationLightOn && settlingCtx && !(busy === 'speak' || busy === 'agent') && <CreationLight context={settlingCtx} settling />}
                                 </div>
                             </div>
-                            {!cleanStage && activeAgent?.id === 'keeper' && (
+                            {activeAgent?.id === 'keeper' && (
                                 <div className="border-t border-amber-300/25 bg-black px-4 py-4 sm:px-8">
                                     <div className="mx-auto w-full max-w-3xl">
                                         <KeeperStudio compact />
                                     </div>
                                 </div>
                             )}
-                            {!cleanStage && (activeAgent?.id === 'inventor' || chamber === 'inventor') && (
+                            {(activeAgent?.id === 'inventor' || chamber === 'inventor') && (
                                 <div className="border-t border-amber-300/25 bg-black px-4 py-4 sm:px-8">
                                     <div className="mx-auto w-full max-w-3xl">
-                                        <InventorStudio prompt={inventorPrompt} setPrompt={setInventorPrompt} ownerHeaders={ownerHeaders}
+                                        <InventorStudio prompt={inventorPrompt} setPrompt={setInventorPrompt} ownerHeaders={ownerHeaders} account={account}
                                             onRendered={(text) => { setChat((prev) => [...prev, { role: 'thoth', text }]); speakAloud(text, false, 0.98); }} />
                                     </div>
                                 </div>
@@ -1993,6 +2089,7 @@ export default function Page() {
                                     <section className="card mt-8 w-full border-teal-300/50 text-center" aria-live="polite">
                                         <p className="font-display text-2xl text-amber-50">𓂀 You&apos;re on the list, {signupDone.name.split(' ')[0]}.</p>
                                         <p className="mt-3 text-stone-200">Thoth will remember you as a <strong className="capitalize">{signupDone.plan}</strong>{signupDone.plan === 'seeker' ? ' — your free registration is complete.' : ' pre-subscriber. We will email and text you when checkout opens — nothing has been charged.'}</p>
+                                        {signupDone.goal && <p className="mt-3 rounded-xl border border-amber-300/40 bg-amber-300/10 px-4 py-3 text-amber-100">🎯 Goal received by the Front office: {signupDone.goal}</p>}
                                         <button type="button" className="btn btn-gold mt-6 w-full" onClick={openSpeak}>Speak with Thoth</button>
                                     </section>
                                 ) : (
@@ -2098,7 +2195,7 @@ export default function Page() {
                         </div>
                     )}
                     {view === 'mission' && (<div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8"><div className="mx-auto w-full max-w-5xl"><MissionControl /></div></div>)}
-                    {view === 'agent-tasks' && (<div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8"><div className="mx-auto w-full max-w-5xl"><AgentTasks /></div></div>)}
+                    {view === 'agent-tasks' && (<div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8"><div className="mx-auto w-full max-w-5xl"><AgentTasks account={account} onSignIn={() => setSidebarOpen(true)} onOpenVault={() => openTool('vault')} /></div></div>)}
                     {view === 'council' && (
                         <div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8">
                             <div className="mx-auto w-full max-w-5xl">
@@ -2142,7 +2239,7 @@ export default function Page() {
                     <button type="button" onClick={openSpeak} className="btn btn-gold min-h-[56px] px-8 text-lg shadow-[0_8px_30px_rgba(231,196,118,0.35)]">
                         🗣 Speak with Thoth — ask him anything
                     </button>
-                    <a href="#discern" className="btn btn-ghost no-underline">Discern my path</a>
+                    <button type="button" onClick={() => { setTab('manuscript'); setView('studio'); }} className="btn btn-ghost">Discern my path</button>
                 </div>
                 <p className="mt-3 text-sm text-stone-400">Tap the gold button, type or talk, and Thoth answers — and speaks back.</p>
                     </div>

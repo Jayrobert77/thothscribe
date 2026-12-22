@@ -8,14 +8,25 @@
 // to browser speechSynthesis.
 
 import { getCachedVoice, putCachedVoice, vaultStatus } from '../../../lib/vault.js';
-const MAX_CHARS = 500;
+import { sessionTokenFromRequest, csrfOk, ownerTokenFromRequest } from '../../../lib/session-cookie.js';
+import { sessionEmail } from '../../../lib/account.js';
+import { kvBinding } from '../../../lib/kv.js';
+import { verifyOwnerToken, OWNER_TOKEN_HEADER, OWNER_RATE_LIMIT_PER_HOUR } from '../../../lib/owner-access.js';
+import { cleanForSpeech as cleanVoiceText, classifyVoiceError, VOICE_CHUNK_CHARS } from '../../../lib/voice-output.js';
+const MAX_CHARS = VOICE_CHUNK_CHARS; // Aura ~1,364 Neurons/1k chars vs 10k/day shared pool
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map();
 
-function rateLimitExceeded(request) {
-    const limit = Number(process.env.THOTH_VOICE_RATE_LIMIT_PER_HOUR) || 60;
+async function rateLimitExceeded(request, env) {
+    let owner = false;
+    try {
+        const { token } = sessionTokenFromRequest(request);
+        const email = kvBinding(env) && token ? await sessionEmail(kvBinding(env), token, Date.now()) : null;
+        owner = Boolean(email && await verifyOwnerToken(env, ownerTokenFromRequest(request, OWNER_TOKEN_HEADER).token, { email }));
+    } catch { owner = false; }
+    const limit = owner ? 180 : (Number(process.env.THOTH_VOICE_RATE_LIMIT_PER_HOUR) || 15); // quota guardrail
     const forwarded = request.headers.get('x-forwarded-for');
-    const ip = (forwarded ? forwarded.split(',')[0].trim() : '') || request.headers.get('x-real-ip') || 'unknown';
+    const ip = ((forwarded ? forwarded.split(',')[0].trim() : '') || request.headers.get('x-real-ip') || 'unknown') + (owner ? ':owner' : '');
     const now = Date.now();
     const recent = (rateBuckets.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
     if (recent.length >= limit) {
@@ -34,18 +45,12 @@ async function cfEnv() {
     } catch { return {}; }
 }
 
-function cleanForSpeech(text) {
-    return String(text || '')
-        .replace(/```[\s\S]*?```/g, ' ')
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-        .replace(/https?:\/\/\S+/g, ' ')
-        .replace(/[#*_`>𓂀]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, MAX_CHARS);
-}
+function cleanForSpeech(text) { return cleanVoiceText(text, MAX_CHARS); }
 
 export async function POST(request) {
+    if (!csrfOk(request, sessionTokenFromRequest(request).via)) {
+        return Response.json({ error: 'That request could not be verified. Please reload Thoth and try again.' }, { status: 403 });
+    }
     let body;
     try {
         body = await request.json();
@@ -62,7 +67,7 @@ export async function POST(request) {
             { status: 503 }
         );
     }
-    if (rateLimitExceeded(request)) {
+    if (await rateLimitExceeded(request, env)) {
         return Response.json({ error: 'Voice limit reached for this hour.', fallback: 'browser' }, { status: 429 });
     }
 
@@ -70,7 +75,7 @@ export async function POST(request) {
     const speaker = process.env.THOTH_VOICE_SPEAKER || 'zeus';
     const vault = vaultStatus(env).ready ? env.THOTH_VAULT : null;
     const cacheParts = { text, model, speaker };
-    if (vault) { try { const hit = await getCachedVoice(vault, 'voice-cache@thoth.local', cacheParts); if (hit) return new Response(hit.body, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'hit' } }); } catch {} }
+    if (vault) { try { const hit = await getCachedVoice(vault, 'voice-cache@thoth.local', cacheParts); if (hit) return new Response(hit.body, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'hit','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker } }); } catch {} }
     try {
         const result = await ai.run(
             model,
@@ -79,19 +84,21 @@ export async function POST(request) {
         );
         let audio;
         if (result instanceof Response) {
-            if (!result.ok) throw new Error(`TTS ${result.status}`);
+            if (!result.ok) { let detail=''; try { detail=(await result.text()).slice(0,240); } catch {} throw new Error(`TTS ${result.status} ${detail}`); }
             audio = await result.arrayBuffer();
         } else {
             const bodyOut = result instanceof ReadableStream || result instanceof ArrayBuffer ? result : result?.body;
             if (!bodyOut) throw new Error('TTS returned no audio');
             audio = bodyOut instanceof ArrayBuffer ? bodyOut : await new Response(bodyOut).arrayBuffer();
         }
-        if (vault && audio.byteLength) { try { await putCachedVoice(vault, 'voice-cache@thoth.local', cacheParts, audio); } catch {} }
-        return new Response(audio, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'miss' } });
-    } catch {
+        if (!audio || audio.byteLength < 800) throw new Error('TTS returned empty audio');
+        if (vault) { try { await putCachedVoice(vault, 'voice-cache@thoth.local', cacheParts, audio); } catch {} }
+        return new Response(audio, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'miss','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker,'X-Thoth-Voice-Chars':String(text.length) } });
+    } catch (error) {
+        const code = classifyVoiceError(error);
         return Response.json(
-            { error: "Thoth's server voice is resting; use the browser voice.", fallback: 'browser' },
-            { status: 502 }
+            { error: "Thoth's server voice is resting; use the browser voice.", fallback: 'browser', code },
+            { status: code === 'quota_or_capacity' ? 429 : 502 }
         );
     }
 }

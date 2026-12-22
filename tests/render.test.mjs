@@ -49,7 +49,7 @@ test('health reports inventor render readiness + version marker', () => {
     assert.equal(h.photo.model, IMAGE_MODEL);
     assert.equal(h.video.kind, 'creation-light-video');
     const brain = brainHealth({ AI: {} });
-    assert.match(brain.version, /\+inventor-render\+everyday-first\+free-brains\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback$/);
+    assert.match(brain.version, /\+inventor-render\+everyday-first\+free-brains\+keeper-everyday\+quota-guardrails\+mission-control\+owner-httponly\+warm-greeting\+v2-think-eval-cache\+checkout-plan-granting\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback\+top-bottom-audit\+voice-outcomes$/);
     assert.equal(brain.readiness.inventorRender.photo.ready, true);
 });
 

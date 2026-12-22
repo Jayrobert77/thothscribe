@@ -69,6 +69,6 @@ test('health names durable queue and absent Workflows binding honestly', () => {
     assert.match(h.honestLimit, /binding itself is not attached/);
     assert.equal(agentWorkflowHealth({ AGENT_WORKFLOW: { create() {} } }).cloudflareWorkflowsBinding, true);
     const health = brainHealth({});
-    assert.match(health.version, /\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback$/);
+    assert.match(health.version, /\+agent-workflow\+departments-goals\+task-board\+sharper-free\+working-avatar\+render-fix-horde-fallback\+pollinations-fallback\+top-bottom-audit\+voice-outcomes$/);
     assert.equal(health.readiness.agentWorkflow.endpoint, '/api/agent/tasks');
 });
