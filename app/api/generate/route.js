@@ -1,7 +1,7 @@
 import { parseAgentPlan, demoAgentPlan, sanitizePlan } from '../../../lib/agent.js';
-import { sessionTokenFromRequest, csrfOk } from '../../../lib/session-cookie.js';
+import { sessionTokenFromRequest, csrfOk, ownerTokenFromRequest } from '../../../lib/session-cookie.js';
 import { parseDayPlan, demoDayPlan, formatDayPlan } from '../../../lib/day.js';
-import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig, geminiFirst, geminiDeadlineMs, noteGeminiFailure, GEMINI_STREAM_FIRST_DELTA_MS, GEMINI_STREAM_DEADLINE_MS } from '../../../lib/brain.js';
+import { pickRoute, sseDeltaText, chunkText, GEMINI_MODEL, geminiKey, geminiGenerationConfig, geminiFirst, geminiDeadlineMs, geminiModelFor, noteGeminiFailure, GEMINI_STREAM_FIRST_DELTA_MS, GEMINI_STREAM_DEADLINE_MS } from '../../../lib/brain.js';
 import { runTool } from '../../../lib/tools.js';
 import { checkAnswer, correctiveSuffix, betterAnswer } from '../../../lib/selfcheck.js';
 import { classifyBrainError, emptyReason, fallbackWarning } from '../../../lib/health.js';
@@ -11,6 +11,7 @@ import { keyedSearch, cleanSearchQuery, relevantResults, rankResults, needsWebSe
 import { sanitizeHistory, buildConversationMemory, formatMemoryBlock } from '../../../lib/memory.js';
 import { collectWorkersStream, workersResultText } from '../../../lib/streaming.js';
 import { instructionRules, isTechnical, referencesProject } from '../../../lib/prompt.js';
+import { cacheGet, cacheSet } from '../../../lib/answer-cache.js';
 import { runToolLoop, buildToolLoopPrompt, fallbackDecision, detectToolTask, MAX_TOOL_STEPS, MAX_OUTLINE_STEPS } from '../../../lib/tool-loop.js';
 import { OUTLINE_SYSTEM_PROMPT, detectOutlineTask, validateFetchUrl, extractPageText, slugify } from '../../../lib/outline-agent.js';
 import { saveOutlineSection, getOutline } from '../../../lib/outline-store.js';
@@ -23,6 +24,8 @@ import { geminiInCooldown, noteWorkersFailure, workersInCooldown } from '../../.
 import { restingAnswer } from '../../../lib/fallback.js';
 import { verifyOwnerToken, OWNER_TOKEN_HEADER, OWNER_RATE_LIMIT_PER_HOUR } from '../../../lib/owner-access.js';
 import { agentById, agentSpecialtyPrompt, routeForAgent } from '../../../lib/agent-council.js';
+import { classifyEveryday } from '../../../lib/everyday.js';
+import { callExternalBrain, externalBrainsConfigured } from '../../../lib/free-brains.js';
 
 // Thoth generation endpoint.
 // Live brain, in order: (1) Cloudflare Workers AI via the AI binding — no
@@ -33,12 +36,12 @@ import { agentById, agentSpecialtyPrompt, routeForAgent } from '../../../lib/age
 
 
 const CHAMBERS = {
-    speak: { name: 'Speak with Thoth', role: 'general counsel: writing, coding, design and promotion, and deep study', demo: 'Ask me anything — or open a chamber in the menu: the Scribe for writing, the Alchemist for building, the Geometer for sacred geometry and math, the Inventor for Tesla-style future thinking, the Herald for design and promotion.' },
+    speak: { name: 'Speak with Thoth', role: 'everyday agent: day, money, messages, shopping, food, travel, home, work, decisions, writing, coding, creation, fast search', demo: 'Ask me anything — plan your day, draft a message, compare what to buy, price a job, write, code, create, or search current facts with sources.' },
     scribe: { name: 'The Scribe', role: 'writing and manuscript craft: ideas, outlines, chapters, voice', demo: 'In the Scribe chamber we shape the work itself. Tell me your premise in one sentence, and I will help you find its outline, its opening, and its heartbeat. Your Manuscript studio keeps the draft.' },
     codex: { name: 'Codex', role: 'memory and lore: characters, places, timelines, consistency (Seshat, keeper of memory)', demo: 'In the Codex chamber we remember. Name a character, place, or piece of lore and I will help you record it so every chapter stays consistent. The Codex panel holds the entries.' },
     alchemist: { name: 'The Alchemist', role: 'coding and building: plans, scaffolds, debugging, shipping', demo: 'In the Alchemist chamber we transmute ideas into buildable plans. Tell me what you want to build and for whom, and I will lay out the MVP, the stack, and the first tasks.' },
     geometer: { name: 'The Geometer', role: 'sacred geometry and mathematics, taught plainly with patterns and numbers', demo: 'In the Geometer chamber we study pattern: circles, ratios, spirals, and the mathematics underneath creation. Ask me about the golden ratio, the Flower of Life, or any number that haunts you — and I will label fact, tradition, and speculation honestly.' },
-    inventor: { name: 'The Inventor', role: 'CREATION specialist: photos, video, covers and scenes — production-ready prompts, storyboards, scripts and captions (Thoth does not render media in-app yet)', demo: 'In the Inventor chamber we CREATE: describe the photo or video in your head and I will build the full creation pack — image prompt, shot-by-shot storyboard, script and captions, ready to render or shoot.' },
+    inventor: { name: 'The Inventor', role: 'CREATION specialist: renders real photos (FLUX) and videos (3 rendered frames assembled in-browser) in the Inventor studio, plus prompts, storyboards, scripts and captions', demo: 'In the Inventor chamber we CREATE: describe the scene, tap Render photo or Render video in the studio below the chat, and I will render it right here. For bigger productions I also build the full creation pack.' },
     herald: { name: 'The Herald', role: 'FAST WEB SEARCH specialist: current facts searched live and answered short with citations', demo: 'In the Herald chamber I search the live web first and answer fast with sources. Ask me anything current — news, prices, scores, who won — and I will cite where it came from.' }
 };
 
@@ -58,7 +61,7 @@ const rateBuckets = new Map();
 // owner token) skips the public cap, keeping only a high safety
 // ceiling. Everyone else keeps the public per-IP limit.
 async function isOwnerRequest(request) {
-    const ownerToken = request.headers.get(OWNER_TOKEN_HEADER) || '';
+    const ownerToken = ownerTokenFromRequest(request, OWNER_TOKEN_HEADER).token;
     if (!ownerToken) return false;
     try {
         const env = await cfEnv();
@@ -72,7 +75,7 @@ async function isOwnerRequest(request) {
 
 async function liveRateLimitExceeded(request) {
     const owner = await isOwnerRequest(request);
-    const limit = owner ? OWNER_RATE_LIMIT_PER_HOUR : (Number(process.env.THOTH_RATE_LIMIT_PER_HOUR) || 30);
+    const limit = owner ? OWNER_RATE_LIMIT_PER_HOUR : (Number(process.env.THOTH_RATE_LIMIT_PER_HOUR) || 20);
     const forwarded = request.headers.get('x-forwarded-for');
     const ip = ((forwarded ? forwarded.split(',')[0].trim() : '') || request.headers.get('x-real-ip') || 'unknown') + (owner ? ':owner' : '');
     const now = Date.now();
@@ -122,7 +125,9 @@ function buildPrompt(input) {
         return `Write a chapter draft for "${title}" (${type}).\nPremise: ${premise}\nStyle: ${style}\nNarrative arc: ${arc}\nChapter summary to realise: ${summary}\nPrevious chapter titles/summaries: ${previous || '(none yet)'}${codexText}\n\nWrite 600-900 words of polished draft prose in the requested style, keeping Codex facts consistent. Start with a Markdown chapter heading.${specialtyBlock}`;
     }
     if (mode === 'speak') {
-        const memoryBlock = formatMemoryBlock(buildConversationMemory(input.history, input.message));
+        const everydayEarly = classifyEveryday(input.message);
+        const leanMemory = everydayEarly.everyday || String(input.message || '').length < 90;
+        const memoryBlock = formatMemoryBlock(buildConversationMemory(input.history, input.message, { lean: leanMemory }));
         const chamber = CHAMBERS[input.chamber] || CHAMBERS.speak;
         const webText = input.webResults?.length
             ? `\n\nWeb search results (answer current/external facts from these sources, cite claims like [1], [2]; do not invent facts beyond them):\n${sourcesBlock(input.webResults)}`
@@ -138,7 +143,8 @@ function buildPrompt(input) {
         // Critique fix: Codex/project context steered technical answers
         // into manuscript metaphors. Inject it only when the seeker is
         // actually talking about their project/work.
-        const projectRelevant = referencesProject(input.message) || (!isTechnical(input.message) && input.chamber && input.chamber !== 'speak');
+        const everyday = everydayEarly;
+        const projectRelevant = referencesProject(input.message) || (!everyday.everyday && !isTechnical(input.message) && input.chamber && input.chamber !== 'speak');
         const contextBlock = projectRelevant
             ? `${seekerLine} Current project: "${title}" (${type}). Premise: ${premise || '(none yet)'}.${projectLine}${codexText}`
             : seekerLine;
@@ -400,10 +406,10 @@ async function cfEnv() {
 // Primary deep brain when configured; free Workers AI is always the
 // fallback. Cost guard: existing per-IP hourly live limit applies,
 // plus max output tokens per route. Key never leaves the server.
-async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low', deadlineMs = 12000) {
+async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low', deadlineMs = 12000, premium = false) {
     const key = geminiKey(env);
     if (!key) return '';
-    const model = env.GEMINI_MODEL || GEMINI_MODEL;
+    const model = geminiModelFor(env, { premium });
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -421,10 +427,10 @@ async function callGemini(env, prompt, maxTokens = 1000, reasoningEffort = 'low'
     return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
 }
 
-async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low') {
+async function streamGemini(env, prompt, maxTokens, send, reasoningEffort = 'low', premium = false) {
     const key = geminiKey(env);
     if (!key) return '';
-    const model = env.GEMINI_MODEL || GEMINI_MODEL;
+    const model = geminiModelFor(env, { premium });
     const controller = new AbortController();
     const overall = setTimeout(() => controller.abort(), GEMINI_STREAM_DEADLINE_MS);
     let firstDelta = setTimeout(() => controller.abort(), GEMINI_STREAM_FIRST_DELTA_MS);
@@ -495,7 +501,7 @@ async function runEnsembleBrains(ai, env, input, route) {
     if (!decision.use) return null;
     const available = new Set();
     if (geminiKey(env) && !geminiInCooldown()) available.add('gemini');
-    if (ai && !workersInCooldown()) { available.add('qwen'); available.add('gpt-oss'); available.add('llama'); }
+    if (ai && !workersInCooldown()) { available.add('qwen'); available.add('gpt-oss'); available.add('llama'); available.add('gemma'); available.add('glm'); }
     const brains = pickBrains(input, available);
     if (brains.length < 2) return null;
     noteEnsembleUsed();
@@ -504,7 +510,7 @@ async function runEnsembleBrains(ai, env, input, route) {
         brain,
         call: async () => {
             if (brain.kind === 'gemini') {
-                try { return await callGemini(env, prompt, brainTokenCap(brain), 'medium', 12000); }
+                try { return await callGemini(env, prompt, brainTokenCap(brain), 'medium', 12000, true); }
                 catch (err) { noteGeminiFailure(classifyBrainError(err, 'gemini')); throw err; }
             }
             const params = { messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: prompt }], max_tokens: brainTokenCap(brain), temperature: 0.4 };
@@ -538,6 +544,15 @@ async function runWorkersAi(ai, input, promptOverride = null) {
     }
 }
 
+
+// Optional free external brains (Groq/OpenRouter/Mistral free tiers,
+// DeepSeek only if Jay ever pays): live the moment their secret exists
+// in Cloudflare, skipped cleanly until then. See lib/free-brains.js.
+async function tryExternalBrain(env, input) {
+    if (!externalBrainsConfigured(env).length) return null;
+    const route = pickRoute(input, env);
+    return callExternalBrain(env, { system: SYSTEM_PROMPT, prompt: buildPrompt(input), maxTokens: route.maxTokens, temperature: route.temperature });
+}
 
 // Self-check (8.6): run deterministic quality checks on a live answer;
 // one corrective retry on the same brain when the failure is retryable.
@@ -615,13 +630,19 @@ async function streamSpeak(input, searchMeta, withSources) {
         } catch { /* ensemble never blocks single-brain path */ }
         if (geminiKey(env) && geminiFirst(input, route)) {
             try {
-                full = await streamGemini(env, buildPrompt(input), route.maxTokens, send, route.reasoningEffort);
+                full = await streamGemini(env, buildPrompt(input), route.maxTokens, send, route.reasoningEffort, route.tier === 'beast');
                 if (!full) reasons.push(emptyReason('gemini'));
                 if (full) {
-                    const checked = checkAnswer(full, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
-                    const text = withSources(checked.fixedText);
+                    // Sharper-free fix (live probe 2026-12-21): streamed
+                    // answers bypassed the truncation retry and shipped
+                    // cut off ("...dedicate your first"). Run the same
+                    // selfChecked retry as non-stream; done.text replaces
+                    // the partial stream on the client.
+                    const checked = await selfChecked(input, full, async (suffix) =>
+                        callGemini(env, buildPrompt(input) + suffix, Math.max(route.maxTokens, 1024), route.reasoningEffort, 45000, route.tier === 'beast'));
+                    const text = withSources(checked.text);
                     if (text.startsWith(full) && text !== full) send({ type: 'delta', text: text.slice(full.length) });
-                    send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, corrected: text !== withSources(full), selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
+                    send({ type: 'done', text, source: 'gemini', model: geminiModelFor(env, { premium: route.tier === 'beast' }), tier: route.tier, corrected: text !== withSources(full), selfcheck: checked.selfcheck, ...(searchMeta || {}) });
                     return;
                 }
             } catch (err) {
@@ -632,7 +653,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                     if (rescued) {
                         const checked = checkAnswer(rescued, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
                         const text = withSources(checked.fixedText);
-                        send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, rescued: true, selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
+                        send({ type: 'done', text, source: 'gemini', model: geminiModelFor(env, { premium: route.tier === 'beast' }), tier: route.tier, rescued: true, selfcheck: { issues: checked.issues, retried: false }, ...(searchMeta || {}) });
                         return;
                     }
                 }
@@ -641,7 +662,7 @@ async function streamSpeak(input, searchMeta, withSources) {
                     // finish with it rather than appending a second answer.
                     const text = withSources(full);
                     if (text.startsWith(full) && text !== full) send({ type: 'delta', text: text.slice(full.length) });
-                    send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, partial: true, fallbackReasons: reasons, ...(searchMeta || {}) });
+                    send({ type: 'done', text, source: 'gemini', model: geminiModelFor(env, { premium: route.tier === 'beast' }), tier: route.tier, partial: true, fallbackReasons: reasons, ...(searchMeta || {}) });
                     return;
                 }
             }
@@ -688,7 +709,15 @@ async function streamSpeak(input, searchMeta, withSources) {
         if (rescued) {
             const checked = checkAnswer(rescued, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
             const text = withSources(checked.fixedText);
-            send({ type: 'done', text, source: 'gemini', model: env.GEMINI_MODEL || GEMINI_MODEL, tier: route.tier, rescued: true, selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
+            send({ type: 'done', text, source: 'gemini', model: geminiModelFor(env, { premium: route.tier === 'beast' }), tier: route.tier, rescued: true, selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
+            return;
+        }
+        const external = await tryExternalBrain(env, input).catch(() => null);
+        if (external?.text) {
+            const checked = checkAnswer(external.text, { mode: 'speak', sourceCount: input.webResults?.length || 0, message: input.message || '' });
+            const text = withSources(checked.fixedText);
+            for (const chunk of chunkText(text)) send({ type: 'delta', text: chunk });
+            send({ type: 'done', text, source: external.provider, model: external.model, tier: route.tier, selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}), ...(searchMeta || {}) });
             return;
         }
         // Fallbacks: OpenAI finished text, else demo — chunked live.
@@ -961,7 +990,7 @@ async function handleToolAgent(request, input) {
         } else if (result.trace.length) {
             reply = `I worked ${result.trace.length} tool step${result.trace.length === 1 ? '' : 's'} but did not finish cleanly (${result.stoppedReason}). What the tools returned:\n${result.trace.map((t) => `${t.ok ? '✅' : '⚠️'} ${t.tool}: ${t.summary}`).join('\n')}`;
         } else {
-            reply = 'I could not turn that into tool work I can do yet. I can search the web, calculate exactly, and — when you are signed in — read and save files in your vault, plus the in-app project/Codex/plan actions.';
+            reply = 'I could not turn that into tool work I can do yet. I can search the web, calculate exactly, plan your day/money/work, draft messages, and — when you are signed in — read and save files in your vault.';
         }
     }
     if(savedSections.length && !actions.length){
@@ -994,7 +1023,7 @@ async function handleAgent(request, input) {
     const ai = await workersAiBinding();
     const fallback = (source, warning, reasons) => {
         const plan = demoAgentPlan(input.message, { title: input.title }) || {
-            reply: 'I can do a lot inside the app — create projects, outline, write chapters, keep the Codex, build plans, draft promo copy, and export. Tell me the task in those terms and I will get it done. I cannot delete anything or act outside the app yet.',
+            reply: 'I can do a lot inside the app — plan your day and week, build money/work plans, draft messages and promo copy, create projects, outline, write chapters, and export. Tell me the job and I will get it done. I cannot delete anything, send, post, or pay outside the app yet — those stay drafts for you.',
             actions: []
         };
         return Response.json({ text: plan.reply, plan, source, ...(warning ? { warning } : {}), ...(reasons?.length ? { fallbackReasons: reasons } : {}) });
@@ -1013,7 +1042,7 @@ async function handleAgent(request, input) {
             const reasons = [];
             const env = await cfEnv();
             if (geminiKey(env) && !ai) {
-                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
+                try { text = await callGemini(env, prompt, 1600, 'low', 25000, true); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
             }
             if (!text && ai) {
                 try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; if (!text) reasons.push(emptyReason('workers-ai')); } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
@@ -1049,7 +1078,7 @@ function buildDayPrompt(input, invalidText = '') {
     const repair = invalidText
         ? `\n\nYour previous answer was not valid JSON in the required shape:\n${invalidText.slice(0, 800)}\nReturn ONLY corrected JSON this time.`
         : '';
-    return `You are Thoth, keeper of the Codex, organizing the seeker's day from emails/calendar notes they pasted. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
+    return `You are Thoth, the seeker's everyday agent, organizing their day from emails/calendar notes they pasted. Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
 {"summary":"two warm, plain sentences: the shape of the day and where to start","priorities":["top 3-5 things, most important first"],"schedule":[{"time":"9:00 AM","item":"what happens"}],"repliesOwed":[{"who":"person","about":"what they need"}],"deadlines":[{"when":"Friday","what":"what is due"}],"actions":["concrete next actions"]}
 
 Rules: use ONLY facts in the pasted text; never invent meetings, people, times, or deadlines. Empty arrays are fine. Sort schedule by time. Merge duplicates. Flag anything urgent in priorities. Output contract: the six keys above EXACTLY (summary, priorities, schedule, repliesOwed, deadlines, actions) — no renamed keys, no extra keys, no Markdown, no code fences, no commentary before or after. priorities and actions are arrays of plain strings. schedule items are {"time":"9:00 AM","item":"..."}; repliesOwed items {"who":"...","about":"..."}; deadlines items {"when":"...","what":"..."}. Keep every string under 140 characters.
@@ -1092,7 +1121,7 @@ async function handleOrganizeDay(request, input) {
             const reasons = [];
             const env = await cfEnv();
             if (geminiKey(env) && !ai) {
-                try { text = await callGemini(env, prompt, 1600); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
+                try { text = await callGemini(env, prompt, 1600, 'low', 25000, true); source = 'gemini'; if (!text) reasons.push(emptyReason('gemini')); } catch (err) { { const r = classifyBrainError(err, 'gemini'); noteGeminiFailure(r); reasons.push(r); } }
             }
             if (!text && ai) {
                 try { text = await runWorkersAi(ai, input, prompt); source = 'workers-ai'; if (!text) reasons.push(emptyReason('workers-ai')); } catch (err) { reasons.push(classifyBrainError(err, 'workers-ai')); }
@@ -1176,6 +1205,11 @@ export async function POST(request) {
         }
     }
 
+    // v2 answer cache: identical general question, instant, zero quota.
+    if (mode === 'speak' && !input.history?.length && body?.search !== true) {
+        const hit = cacheGet(input.message, input.agentId);
+        if (hit) return Response.json({ text: hit, source: 'cache' });
+    }
     // Web search for speak mode when the question needs current facts or
     // the seeker toggled "Search the web" on.
     let searchMeta = null;
@@ -1190,7 +1224,10 @@ export async function POST(request) {
             ? `${text}\n\nSources:\n${input.webResults.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}`).join('\n')}`
             : text;
     const agentMeta = routeForAgent(input.agentId, input.message);
-    const respond = (payload) => Response.json({ ...payload, ...(searchMeta || {}), ...(agentMeta ? { agent: agentMeta } : {}) });
+    const respond = (payload) => {
+        if (mode === 'speak' && payload?.text && payload.source && payload.source !== 'demo' && !input.webResults.length && !input.history?.length) cacheSet(input.message, payload.text, input.agentId);
+        return Response.json({ ...payload, ...(searchMeta || {}), ...(agentMeta ? { agent: agentMeta } : {}) });
+    };
 
     if (body?.stream === true && mode === 'speak') {
         const aiCheck = await workersAiBinding();
@@ -1203,7 +1240,7 @@ export async function POST(request) {
     const apiKey = process.env.OPENAI_API_KEY;
     const ai = await workersAiBinding();
     const envEarly = await cfEnv();
-    if (!ai && !apiKey && !geminiKey(envEarly)) {
+    if (!ai && !apiKey && !geminiKey(envEarly) && !externalBrainsConfigured(envEarly).length) {
         const demo = demoGeneration(input);
         return respond({
             text: withSources(input.webUnavailable ? `${demo}\n\n(Web search is unavailable right now, so I cannot check current facts.)` : demo),
@@ -1255,6 +1292,11 @@ export async function POST(request) {
                 try { const text = await callGemini(env, buildPrompt(input), 800, 'low', 45000); if (text) return respond({ text: withSources(text), source: 'gemini', rescued: true, fallbackReasons: reasons }); } catch (err) { reasons.push(classifyBrainError(err, 'gemini')); }
             }
             if (!apiKey) {
+                const external = await tryExternalBrain(env, input).catch(() => null);
+                if (external?.text) {
+                    const checked = checkAnswer(external.text, { mode: input.mode, sourceCount: input.webResults?.length || 0, message: input.message || '' });
+                    return respond({ text: withSources(checked.fixedText), source: external.provider, model: external.model, selfcheck: { issues: checked.issues, retried: false }, fallbackReasons: reasons });
+                }
                 return respond({
                     text: withSources(demoGeneration(input)),
                     source: 'demo',
@@ -1268,6 +1310,11 @@ export async function POST(request) {
                 try { const text = await callGemini(env, buildPrompt(input), 800, 'low', 45000); if (text) return respond({ text: withSources(text), source: 'gemini', rescued: true, fallbackReasons: reasons }); } catch (e2) { reasons.push(classifyBrainError(e2, 'gemini')); }
             }
             if (!apiKey) {
+                const external = await tryExternalBrain(env, input).catch(() => null);
+                if (external?.text) {
+                    const checked = checkAnswer(external.text, { mode: input.mode, sourceCount: input.webResults?.length || 0, message: input.message || '' });
+                    return respond({ text: withSources(checked.fixedText), source: external.provider, model: external.model, selfcheck: { issues: checked.issues, retried: false }, fallbackReasons: reasons });
+                }
                 return respond({
                     text: withSources(demoGeneration(input)),
                     source: 'demo',
@@ -1279,6 +1326,14 @@ export async function POST(request) {
         }
     }
 
+    const externalFinal = await tryExternalBrain(env, input).catch(() => null);
+    if (externalFinal?.text) {
+        const checked = checkAnswer(externalFinal.text, { mode: input.mode, sourceCount: input.webResults?.length || 0, message: input.message || '' });
+        return respond({ text: withSources(checked.fixedText), source: externalFinal.provider, model: externalFinal.model, selfcheck: { issues: checked.issues, retried: false }, ...(reasons.length ? { fallbackReasons: reasons } : {}) });
+    }
+    if (!apiKey) {
+        return respond({ text: withSources(demoGeneration(input)), source: 'demo', warning: fallbackWarning(reasons, 'demo generation'), fallbackReasons: reasons });
+    }
     try {
         const res = await fetch('https://api.openai.com/v1/chat/completions', {
             method: 'POST',
