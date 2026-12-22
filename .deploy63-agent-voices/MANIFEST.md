@@ -1,0 +1,7 @@
+# Deploy63 agent voices (2026-12-22)
+
+Jay direction: every Council greeting must have a different voice; check every voice.
+Built: main Thoth keeps Aura-1 Zeus. Each of 10 agents has a distinct Aura-2 masculine speaker matched to function (Prime Apollo, Scribe Draco, Codex Odysseus, Alchemist Atlas, Geometer Neptune, Inventor Aries, Herald Hermes, Judge Saturn, Keeper Arcas, Council Leader Jupiter), used for greeting and that agent's replies. Browser fallback has distinct preferred named voice/stable slot plus unique pitch/rate per agent while Aura Neurons are exhausted. Council stage labels each voice/character; health exposes every agent voice. Server accepts only allowlisted agentId, never arbitrary model/speaker.
+Verified locally: tests 273/273, Next build clean, OpenNext clean, wrangler dry-run worker contains agent-voices and all 10 speakers, package secret-pattern scan 0 hits. Package: 13 parts, 2,213,704 b64 bytes, app code only; staging remains in public GitHub history.
+Deploy forecast: ~4 approval cards (GitHub staging, fetch worker, main deploy, cleanup). Preserve keep_bindings secret_text incl. Thoth/Thoth_scribe_/THOTH_OWNER_KEY/Brave keys + AI/KV/R2/ASSETS/WORKER_SELF_REFERENCE + SEARCH_PROVIDER=brave/THOTH_R2_ENABLED=1; assets config:{}.
+Honest limit: Aura Neurons exhausted until Dec 22 4pm PST reset / Workers Paid, so Jay's immediate phone check hears distinct browser profiles; Aura-2 speakers synthesize/cache after reset or paid fuel. No live voice probe should burn quota before deploy verification.
