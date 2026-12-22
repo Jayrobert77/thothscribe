@@ -36,3 +36,13 @@ THOTH_R2_ENABLED=1. After deploy: health ends +same-voice, voice profile
 opening-zeus/zeus/0.95, owner alias/Gemini/Brave/R2 intact, one budgeted
 voice probe (greeting vs reply phrase: same speaker/profile headers or
 classified quota), Jay phone verdict opening vs reply same voice.
+
+## DEPLOYED 2026-12-21 ~18:41 PST (deploy57)
+GitHub push cb0dc9e, fetch worker, 11 parts staged, main deploy
+(2 assets uploaded). Health ends +same-voice; readiness.voice profile
+opening-zeus, zeus, rate 0.95, pitch 0.85; owner alias/Gemini/Brave/R2
+intact. Voice probe (service binding): greeting 200 Aura zeus cache hit
+45,610 bytes profile opening-zeus; novel reply 429 quota_or_capacity
+browser fallback. Root mismatch confirmed live: cached greeting zeus vs
+novel reply browser while Neurons exhausted. Deploy58 adds quota-state
+consistency so both match (browser tonight, zeus after reset/Paid).

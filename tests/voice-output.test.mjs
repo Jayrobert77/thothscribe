@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cleanForSpeech, chunkForSpeech, normalizationGain, classifyVoiceError, voiceHealth, THOTH_VOICE_PROFILE } from '../lib/voice-output.js';
+import { cleanForSpeech, chunkForSpeech, normalizationGain, classifyVoiceError, voiceHealth, THOTH_VOICE_PROFILE, auraResetAt, isAuraExhausted } from '../lib/voice-output.js';
 
 test('long replies chunk completely at sentence boundaries', () => {
   const text = Array.from({length: 20}, (_,i)=>`Sentence ${i+1} carries a complete spoken thought for Jay.`).join(' ');
@@ -59,4 +59,17 @@ test('page speech accepts no per-agent rate and locks the session voice', () => 
   const route = readFileSync(new URL('../app/api/voice/route.js', import.meta.url), 'utf8');
   assert.match(route, /THOTH_VOICE_PROFILE\.speaker/);
   assert.match(route, /X-Thoth-Voice-Profile/);
+});
+
+test('aura quota state keeps cached greeting and novel replies in one voice', () => {
+  const now = Date.UTC(2026, 11, 21, 18, 43);
+  assert.equal(auraResetAt(now), Date.UTC(2026, 11, 22, 0, 0));
+  assert.equal(isAuraExhausted({ exhaustedUntil: auraResetAt(now) }, now), true);
+  assert.equal(isAuraExhausted({ exhaustedUntil: now - 1 }, now), false);
+  assert.equal(isAuraExhausted(null, now), false);
+  const route = readFileSync(new URL('../app/api/voice/route.js', import.meta.url), 'utf8');
+  assert.match(route, /voice-state\/aura-quota\.json/);
+  assert.match(route, /isAuraExhausted\(quotaState\)/);
+  // Quota check must run before the cache is served.
+  assert.ok(route.indexOf('isAuraExhausted(quotaState)') < route.indexOf('await getCachedVoice'));
 });

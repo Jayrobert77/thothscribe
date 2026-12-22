@@ -12,7 +12,7 @@ import { sessionTokenFromRequest, csrfOk, ownerTokenFromRequest } from '../../..
 import { sessionEmail } from '../../../lib/account.js';
 import { kvBinding } from '../../../lib/kv.js';
 import { verifyOwnerToken, OWNER_TOKEN_HEADER, OWNER_RATE_LIMIT_PER_HOUR } from '../../../lib/owner-access.js';
-import { cleanForSpeech as cleanVoiceText, classifyVoiceError, VOICE_CHUNK_CHARS, THOTH_VOICE_PROFILE } from '../../../lib/voice-output.js';
+import { cleanForSpeech as cleanVoiceText, classifyVoiceError, VOICE_CHUNK_CHARS, THOTH_VOICE_PROFILE, auraResetAt, isAuraExhausted } from '../../../lib/voice-output.js';
 const MAX_CHARS = VOICE_CHUNK_CHARS; // Aura ~1,364 Neurons/1k chars vs 10k/day shared pool
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 const rateBuckets = new Map();
@@ -75,6 +75,22 @@ export async function POST(request) {
     const speaker = process.env.THOTH_VOICE_SPEAKER || THOTH_VOICE_PROFILE.speaker;
     const vault = vaultStatus(env).ready ? env.THOTH_VAULT : null;
     const cacheParts = { text, model, speaker };
+    // Same-voice quota state: while Aura Neurons are exhausted, even a
+    // cached greeting must fall back to browser voice, matching novel
+    // replies, instead of opening in zeus and answering in another voice.
+    let quotaState = null;
+    if (vault) {
+        try {
+            const stateObj = await vault.get('voice-state/aura-quota.json');
+            if (stateObj) quotaState = JSON.parse(await stateObj.text());
+        } catch { quotaState = null; }
+    }
+    if (isAuraExhausted(quotaState)) {
+        return Response.json(
+            { error: "Thoth's server voice is resting; use the browser voice.", fallback: 'browser', code: 'quota_or_capacity' },
+            { status: 429 }
+        );
+    }
     if (vault) { try { const hit = await getCachedVoice(vault, 'voice-cache@thoth.local', cacheParts); if (hit) return new Response(hit.body, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'hit','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker,'X-Thoth-Voice-Profile':THOTH_VOICE_PROFILE.id } }); } catch {} }
     try {
         const result = await ai.run(
@@ -93,9 +109,17 @@ export async function POST(request) {
         }
         if (!audio || audio.byteLength < 800) throw new Error('TTS returned empty audio');
         if (vault) { try { await putCachedVoice(vault, 'voice-cache@thoth.local', cacheParts, audio); } catch {} }
+        if (vault && quotaState) { try { await vault.delete('voice-state/aura-quota.json'); } catch {} }
         return new Response(audio, { headers: { 'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Thoth-Voice-Cache':'miss','X-Thoth-Voice-Model':model,'X-Thoth-Voice-Speaker':speaker,'X-Thoth-Voice-Profile':THOTH_VOICE_PROFILE.id,'X-Thoth-Voice-Chars':String(text.length) } });
     } catch (error) {
         const code = classifyVoiceError(error);
+        if (vault && code === 'quota_or_capacity') {
+            try {
+                await vault.put('voice-state/aura-quota.json',
+                    JSON.stringify({ exhaustedUntil: auraResetAt(), at: Date.now() }),
+                    { httpMetadata: { contentType: 'application/json' } });
+            } catch { /* state is best-effort; client session lock still applies */ }
+        }
         return Response.json(
             { error: "Thoth's server voice is resting; use the browser voice.", fallback: 'browser', code },
             { status: code === 'quota_or_capacity' ? 429 : 502 }
