@@ -32,7 +32,7 @@ function Stat({ label, value, sub }) {
     );
 }
 
-export function OwnerOffice({ account, getToken, onNeedSignIn }) {
+export function OwnerOffice({ account, getToken, onNeedSignIn, ownerAccess, onOwnerKeyVerified }) {
     const [ownerKey, setOwnerKey] = useState('');
     const [data, setData] = useState(null);
     const [error, setError] = useState('');
@@ -47,13 +47,15 @@ export function OwnerOffice({ account, getToken, onNeedSignIn }) {
         try {
             const res = await fetch('/api/owner', {
                 headers: {
-                    Authorization: `Bearer ${getToken ? getToken() : ''}`,
+                    'x-thoth-request': '1', // session cookie + CSRF header
                     'X-Thoth-Owner-Key': key
                 }
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok || !json.ok) throw new Error(json.error || 'Back office could not be opened.');
             setData(json);
+            // Same proof activates owner-unlimited rights (scoped token).
+            if (onOwnerKeyVerified) onOwnerKeyVerified(key);
             try { sessionStorage.setItem(KEY_STORAGE, key); } catch { /* ignore */ }
         } catch (e) {
             setData(null);
@@ -67,8 +69,8 @@ export function OwnerOffice({ account, getToken, onNeedSignIn }) {
     }
 
     function exportSignupsCsv() {
-        const rows = [['name', 'email', 'phone', 'plan', 'createdAt', 'updatedAt'],
-            ...(data?.signups?.recent || []).map((s) => [s.name, s.email, s.phone, s.plan, s.createdAt || '', s.updatedAt || ''])];
+        const rows = [['name','email','phone','plan','goal','department','createdAt','updatedAt'],
+            ...(data?.signups?.recent || []).map((s) => [s.name,s.email,s.phone,s.plan,s.goal||'',s.department||'',s.createdAt||'',s.updatedAt||''])];
         const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
         const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
         const a = document.createElement('a');
@@ -82,7 +84,7 @@ export function OwnerOffice({ account, getToken, onNeedSignIn }) {
                 <h1 className="text-center !text-4xl text-amber-50">🔐 Back office</h1>
                 <p className="mt-3 text-center text-stone-300">
                     Owner only, Jay. Front office is Thoth&apos;s plain black face greeting seekers;
-                    here is where you receive the data — <strong className="text-amber-100">signups, accounts, usage, vault files, health, and revenue readiness</strong>.
+                    here is where you receive the data — <strong className="text-amber-100">signups, accounts, usage, vault files, health, and revenue readiness</strong>. Opening it also activates your <strong className="text-amber-100">👑 owner-unlimited rights</strong> — no subscription, no daily counter.{ownerAccess ? ' Owner rights are active on this device.' : ''}
                 </p>
 
                 {!data && (
@@ -140,6 +142,7 @@ export function OwnerOffice({ account, getToken, onNeedSignIn }) {
                                 sub={data.usage.note} />
                         </div>
 
+                        <section className="card mt-6" aria-label="Departments"><h2 className="!text-2xl text-amber-50">Front · Middle · Back Office</h2><div className="mt-3 grid gap-3 md:grid-cols-3">{(data.departments||[]).map(d=><div key={d.id} className="rounded-2xl border border-white/10 p-4"><strong className="text-amber-100">{d.name}</strong><p className="mt-1 text-sm text-stone-300">{d.agents.join(' · ')}</p><p className="mt-1 text-xs text-stone-400">Receives: {d.receives.join(', ')} · Count {d.count}</p></div>)}</div><p className="mt-3 text-sm text-teal-100">🎯 Goals received: {data.goals?.total||0}</p></section>
                         <section className="card mt-6" aria-label="Recent signups">
                             <h2 className="!text-2xl text-amber-50">Recent signups — your leads</h2>
                             {data.signups.recent.length === 0 ? (
@@ -152,7 +155,7 @@ export function OwnerOffice({ account, getToken, onNeedSignIn }) {
                                             <span className="break-all text-stone-300">{s.email}</span>
                                             <span className="text-stone-400">{s.phone}</span>
                                             <span className="rounded-full border border-amber-300/40 bg-amber-300/10 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-amber-100">{s.plan}</span>
-                                            <span className="ml-auto text-xs text-stone-500">{fmtDate(s.updatedAt || s.createdAt)}</span>
+                                            <span className="ml-auto text-xs text-stone-500">{fmtDate(s.updatedAt || s.createdAt)}</span>{s.goal && <span className="w-full text-teal-100">🎯 Goal: {s.goal}</span>}
                                         </li>
                                     ))}
                                 </ul>

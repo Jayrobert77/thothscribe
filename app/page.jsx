@@ -10,6 +10,7 @@ import { AgentCouncil, AgentFigure } from '../components/agent-council.jsx';
 import { InventorStudio } from '../components/inventor-studio.jsx';
 import { KeeperStudio } from '../components/keeper-studio.jsx';
 import { MissionControl } from '../components/mission-control.jsx';
+import { AgentTasks } from '../components/agent-tasks.jsx';
 import { rmsLevel } from '../lib/talking-avatar.js';
 import { AGENT_CHIPS, detectAgentIntent, sanitizePlan, sanitizeAction, demoAgentPlan } from '../lib/agent.js';
 import { runJsSandboxed } from '../lib/js-sandbox.js';
@@ -238,7 +239,7 @@ export default function Page() {
     const [streamingText, setStreamingText] = useState(null);
     const creationSpinRef = useRef(0);
     const lastCreationCtxRef = useRef(null);
-    const [signup, setSignup] = useState({ name: '', email: '', phone: '', plan: 'seeker', consent: false });
+    const [signup, setSignup] = useState({ name: '', email: '', phone: '', plan: 'seeker', goal: '', consent: false });
     const [signupErrors, setSignupErrors] = useState({});
     const [signupDone, setSignupDone] = useState(null);
     const audioRef = useRef(null);
@@ -1031,6 +1032,7 @@ export default function Page() {
 
     function openTool(toolTab) {
         if (toolTab === 'mission') { setView('mission'); setSidebarOpen(false); return; }
+        if (toolTab === 'agent-tasks') { setView('agent-tasks'); setSidebarOpen(false); return; }
         if (toolTab === 'organize') { setView('organize'); setSidebarOpen(false); return; }
         if (toolTab === 'vault') { setView('vault'); setSidebarOpen(false); return; }
         if (toolTab === 'office') { setView('office'); setSidebarOpen(false); return; }
@@ -1760,6 +1762,7 @@ export default function Page() {
                         <button key={key} type="button" onClick={() => openTool(key)} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">{label}</button>
                     ))}
                     <button type="button" onClick={() => openTool('mission')} aria-pressed={view === 'mission'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'mission' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🚀 Mission Control — paste anything</button>
+                    <button type="button" onClick={() => openTool('agent-tasks')} aria-pressed={view === 'agent-tasks'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'agent-tasks' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🗂️ Agent Tasks — draft &amp; approve</button>
                     <button type="button" onClick={() => openTool('organize')} aria-pressed={view === 'organize'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'organize' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>🧭 Keeper — everyday life</button>
                     <button type="button" onClick={() => openTool('vault')} aria-pressed={view === 'vault'} className={`flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70 ${view === 'vault' ? 'border border-amber-300/60 bg-amber-300/10 text-amber-50' : 'border border-transparent text-stone-100 hover:bg-white/5'}`}>📁 My Vault — my files</button>
                     <button type="button" onClick={() => openTool('front')} className="flex min-h-[48px] items-center rounded-xl px-3 py-2 text-left text-stone-100 cursor-pointer hover:bg-white/5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-300/70">🏢 Front office — plain Thoth</button>
@@ -1802,7 +1805,7 @@ export default function Page() {
             <main className="flex min-w-0 flex-1 flex-col">
                 {!cleanStage && (<header className="flex items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-5">
                     <button type="button" className="btn btn-ghost shrink-0 !px-3 !py-2 text-sm lg:hidden" aria-label="Open menu — chambers and projects" onClick={() => setSidebarOpen(true)}>☰<span className="sr-only">Menu</span></button>
-                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'mission' ? '🚀 Mission Control' : view === 'organize' ? '🧭 Keeper — everyday life' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
+                    <p className="min-w-0 truncate font-display text-lg text-amber-100 sm:text-xl">{view === 'chat' ? `${activeChamber.icon} ${activeChamber.name}` : view === 'council' ? '𓂀 Agent Council — 24/7' : view === 'meet' ? '🎬 Meet Thoth' : view === 'pricing' ? '💎 Plans & pricing' : view === 'signup' ? '𓂀 Join Thoth' : view === 'mission' ? '🚀 Mission Control' : view === 'agent-tasks' ? '🗂️ Agent Tasks — draft & approve' : view === 'organize' ? '🧭 Keeper — everyday life' : view === 'vault' ? '📁 My Vault' : view === 'office' ? '🔐 Back office' : '✍️ Studio'}</p>
                     <button type="button" data-no-auto-greet className="btn btn-ghost ml-auto shrink-0 !px-3 !py-2 text-sm" onClick={() => { unlockAudio(); const next = !voiceOn; setVoiceOn(next); voiceOnRef.current = next; try { localStorage.setItem(VOICE_KEY, next ? 'on' : 'off'); } catch { /* ignore */ } if (!next) { window.speechSynthesis?.cancel(); audioRef.current?.pause(); mouthRef.current = { level: 0, at: 0 }; setSpeaking(false); } else if (!greetedRef.current) playOpeningGreeting(); }} aria-pressed={voiceOn} aria-label={voiceOn ? 'Thoth voice on — tap to mute' : 'Thoth voice off — tap to hear him'}>
                         {voiceOn ? "🔊" : "🔇"}<span className="hidden sm:inline"> Voice: {voiceOn ? "On" : "Off"}</span>
                     </button>
@@ -2021,6 +2024,7 @@ export default function Page() {
                                                 ))}
                                             </div>
                                         </fieldset>
+                                        <div><label htmlFor="signup-goal" className="label">Your goal — what should Thoth help you achieve?</label><textarea id="signup-goal" className="field w-full" rows={3} maxLength={500} placeholder="Example: organize my business, write my book, plan my week…" value={signup.goal} onChange={(e)=>setSignup({...signup,goal:e.target.value})} /></div>
                                         <label className="flex cursor-pointer items-start gap-3 text-sm text-stone-300">
                                             <input type="checkbox" checked={signup.consent} onChange={(e) => setSignup({ ...signup, consent: e.target.checked })} className="mt-0.5 h-5 w-5 shrink-0 accent-amber-300" />
                                             <span>Yes — send me Thoth updates by email and text, including when paid checkout opens.</span>
@@ -2094,6 +2098,7 @@ export default function Page() {
                         </div>
                     )}
                     {view === 'mission' && (<div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8"><div className="mx-auto w-full max-w-5xl"><MissionControl /></div></div>)}
+                    {view === 'agent-tasks' && (<div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8"><div className="mx-auto w-full max-w-5xl"><AgentTasks /></div></div>)}
                     {view === 'council' && (
                         <div className="flex-1 overflow-y-auto bg-black px-4 py-6 sm:px-8">
                             <div className="mx-auto w-full max-w-5xl">
