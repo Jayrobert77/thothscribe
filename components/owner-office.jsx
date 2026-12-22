@@ -1,6 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { AGENT_COUNCIL } from '../lib/agent-council.js';
+import { MIDDLE_OFFICE_IDS } from '../lib/working-avatar.js';
+import { WorkingAvatar } from './working-avatar.jsx';
 
 // Back office (Jay, 2026-12-19): where the owner receives the data —
 // signups/leads, accounts, cloud usage, vault files, brain health,
@@ -142,7 +145,7 @@ export function OwnerOffice({ account, getToken, onNeedSignIn, ownerAccess, onOw
                                 sub={data.usage.note} />
                         </div>
 
-                        <section className="card mt-6" aria-label="Departments"><h2 className="!text-2xl text-amber-50">Front · Middle · Back Office</h2><div className="mt-3 grid gap-3 md:grid-cols-3">{(data.departments||[]).map(d=><div key={d.id} className="rounded-2xl border border-white/10 p-4"><strong className="text-amber-100">{d.name}</strong><p className="mt-1 text-sm text-stone-300">{d.agents.join(' · ')}</p><p className="mt-1 text-xs text-stone-400">Receives: {d.receives.join(', ')} · Count {d.count}</p></div>)}</div><p className="mt-3 text-sm text-teal-100">🎯 Goals received: {data.goals?.total||0}</p></section>
+                        <section className="card mt-6" aria-label="Departments"><h2 className="!text-2xl text-amber-50">Front · Middle · Back Office</h2><div className="mt-3 grid gap-3 md:grid-cols-3">{(data.departments||[]).map(d=><div key={d.id} className="rounded-2xl border border-white/10 p-4"><strong className="text-amber-100">{d.name}</strong><p className="mt-1 text-sm text-stone-300">{d.agents.join(' · ')}</p><p className="mt-1 text-xs text-stone-400">Receives: {d.receives.join(', ')} · Count {d.count}</p></div>)}</div><p className="mt-3 text-sm text-teal-100">🎯 Goals received: {data.goals?.total||0}</p><div className="middle-office-avatars" aria-label="Middle office working avatars">{AGENT_COUNCIL.filter(a=>MIDDLE_OFFICE_IDS.includes(a.id)).map(a=><div key={a.id} className="middle-office-agent"><WorkingAvatar agent={a} message={`${a.name} · ${a.specialty}`} /><span>{a.name}</span></div>)}</div></section>
                         <section className="card mt-6" aria-label="Recent signups">
                             <h2 className="!text-2xl text-amber-50">Recent signups — your leads</h2>
                             {data.signups.recent.length === 0 ? (

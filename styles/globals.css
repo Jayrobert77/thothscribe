@@ -221,6 +221,8 @@
 .thoth-clean-overlay{position:absolute;inset:auto 0 0 0;z-index:4;padding:4rem 1rem 1rem;text-align:center;background:linear-gradient(180deg,transparent,rgba(0,0,0,.85) 55%,#000);pointer-events:none}
 .thoth-clean-overlay h1{font-size:clamp(1.9rem,6vw,3.2rem);color:#fffbeb;text-shadow:0 2px 24px rgba(0,0,0,.9)}
 .thoth-clean-overlay p{margin-top:.35rem;color:#fde68a;font-size:.95rem}
+.thoth-clean-overlay .thoth-clean-intro{color:#fffbeb;font-size:1rem}
+.thoth-clean-overlay .thoth-clean-status{color:#fde68a;font-size:.85rem;opacity:.9}
 
 /* Plain black face front office (Jay 2026-12-19): just Thoth, plain
    black, breathing/blinking, beak driven by --mouth (real voice level) */
@@ -268,3 +270,31 @@
 .agent-starter{min-height:44px;border:1px solid rgba(231,196,118,.45);border-radius:9999px;padding:.5rem .9rem;color:#fde68a;background:rgba(231,196,118,.08);font-size:13px;cursor:pointer;text-align:left}
 .agent-starter:hover{background:rgba(231,196,118,.18)}
 .agent-starter:focus-visible{outline:none;box-shadow:0 0 0 4px rgba(252,211,77,.7)}
+
+/* Inventor studio — real photo/video rendering on pure black */
+.inventor-studio{background:#000;border:1px solid rgba(231,196,118,.4);border-radius:1.25rem;padding:1rem;box-shadow:0 0 42px rgba(231,196,118,.14)}
+.inventor-studio-title{font-family:var(--font-display);font-size:1.45rem;color:#fef3c7}
+.inventor-studio-note{margin-top:.35rem;font-size:.83rem;line-height:1.45;color:#d6d3d1}
+.inventor-studio .label{margin-top:.8rem}
+.inventor-studio-row{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.65rem}
+.inventor-chip{min-height:40px;border:1px solid rgba(255,255,255,.18);border-radius:9999px;padding:.45rem .8rem;font-size:.85rem;font-weight:600;color:#e7e5e4;background:rgba(255,255,255,.04);cursor:pointer}
+.inventor-chip-on{border-color:rgba(231,196,118,.85);background:rgba(231,196,118,.16);color:#fef3c7}
+.inventor-studio-actions{display:flex;gap:.6rem;margin-top:.85rem}
+.inventor-studio-error{margin-top:.75rem;border:1px solid rgba(252,165,165,.45);background:rgba(127,29,29,.28);border-radius:.8rem;padding:.65rem .8rem;color:#fee2e2;font-size:.9rem}
+.inventor-studio-result{margin-top:1rem}
+.inventor-studio-media{display:block;width:100%;max-height:70vh;object-fit:contain;background:#000;border:1px solid rgba(231,196,118,.35);border-radius:1rem}
+.inventor-studio-frames{display:grid;grid-template-columns:repeat(3,1fr);gap:.6rem;margin-top:.6rem}
+.inventor-studio-frames img{width:100%;border-radius:.7rem;border:1px solid rgba(231,196,118,.3)}
+.inventor-studio-frames figcaption{font-size:.75rem;text-transform:capitalize;color:#d6d3d1;margin-top:.25rem}
+.inventor-studio-frames a{font-size:.8rem;font-weight:700;color:#f5e3b3}
+/* WorkingAvatar: same pictures, each moving/talking differently */
+.working-avatar-wrap{margin:0}
+.working-avatar img{animation-duration:var(--tempo,4.8s);transform:translate(var(--sway-x,0px),calc(var(--mouth)*-1*var(--bob,6px))) rotate(calc(var(--mouth)*var(--tilt,.8deg))) scale(calc(1.01 + var(--mouth)*.02))}
+.message-bars{position:absolute;left:50%;bottom:.55rem;transform:translateX(-50%);display:flex;align-items:flex-end;gap:3px;height:26px;padding:4px 8px;border-radius:9999px;background:rgba(0,0,0,.66);border:1px solid rgba(231,196,118,.4)}
+.message-bars i{--bar:.15;width:4px;height:calc(4px + var(--bar)*16px);border-radius:2px;background:linear-gradient(#f6d98a,#2dd4bf);transition:height .07s linear}
+.working-avatar[data-speaking="true"] .message-bars{border-color:rgba(45,212,191,.75);box-shadow:0 0 14px rgba(45,212,191,.35)}
+.working-avatar-message{margin-top:.45rem;font-size:12px;line-height:1.35;color:#d6d3d1;text-align:center}
+.middle-office-avatars{margin-top:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:.8rem}
+.middle-office-agent{text-align:center;font-size:12px;color:#fde68a}
+.middle-office-agent>span{display:block;margin-top:.3rem;font-weight:700}
+@media(prefers-reduced-motion:reduce){.message-bars i{transition:none}}

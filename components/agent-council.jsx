@@ -1,36 +1,13 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { AGENT_COUNCIL } from '../lib/agent-council.js';
-import { analyserFresh, fallbackMouthLevel, mouthFromLevel, smoothMouth } from '../lib/talking-avatar.js';
+import { WorkingAvatar } from './working-avatar.jsx';
 
 // One agent on pure black. The image breathes; while he speaks the whole
 // head moves and a gold glow pulses at the beak anchor, driven by the
 // real voice level in mouthRef (syllable fallback when no analyser).
-export function AgentFigure({ agent, speaking = false, mouthRef, large = false }) {
-    const ref = useRef(null);
-    useEffect(() => {
-        let raf = 0; let mouth = 0; let last = performance.now();
-        const tick = (now) => {
-            const dt = Math.min(64, now - last); last = now;
-            let target = 0;
-            if (speaking) {
-                const feed = mouthRef?.current;
-                target = feed && analyserFresh(feed.at, now) ? mouthFromLevel(feed.level) : fallbackMouthLevel(now);
-            }
-            mouth = smoothMouth(mouth, target, dt);
-            ref.current?.style.setProperty('--mouth', mouth.toFixed(3));
-            raf = requestAnimationFrame(tick);
-        };
-        raf = requestAnimationFrame(tick);
-        return () => cancelAnimationFrame(raf);
-    }, [speaking, mouthRef]);
-    return (
-        <div ref={ref} className={`agent-figure ${large ? 'agent-figure-large' : ''}`} data-speaking={speaking ? 'true' : 'false'}>
-            <img src={agent.image} alt={`${agent.name} — ${agent.role}`} loading={large ? 'eager' : 'lazy'} />
-            <span className="agent-beak-glow" style={{ left: `${agent.beak[0]}%`, top: `${agent.beak[1]}%` }} aria-hidden="true" />
-            <span className="agent-status" aria-hidden="true"><i />24/7</span>
-        </div>
-    );
+export function AgentFigure({ agent, speaking = false, mouthRef, large = false, message = '' }) {
+    return <WorkingAvatar agent={agent} speaking={speaking} mouthRef={mouthRef} large={large} message={message} />;
 }
 
 export function AgentCouncil({ speaking, mouthRef, activeId, onTalk, onWork }) {
