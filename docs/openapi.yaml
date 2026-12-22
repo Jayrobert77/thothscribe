@@ -84,10 +84,18 @@ paths:
       description: 'Actions: capabilities, classify, email_triage (pasted text), appointment (.ics + Google Calendar draft), call_script, task_plan. Direct Gmail/Calendar actions remain per-user OAuth + approval gated.'
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [action], properties: { action: { type: string, enum: [capabilities, classify, email_triage, appointment, call_script, task_plan] } } } } } }
       responses: { '200': { description: draft/plan result }, '400': { description: missing input } }
+  /api/agent/tasks:
+    get: { summary: Signed-in seeker approval queue (or ?health=1 workflow readiness), x-status: live, responses: { '200': { description: queued agent tasks }, '401': { description: sign in required } } }
+    post:
+      summary: Create durable draft task or approve/reject/request changes/revise/archive
+      x-status: live
+      description: 'Owner from session only, body userId ignored. D1-ready via THOTH_DB, R2 hybrid today. Create {task} 1-4000 chars drafts via existing brain route with Mission fallback, then waits for review. Approve saves Markdown to seeker vault only; nothing sent/posted/booked/paid. Cloudflare Workflows binding optional and reported honestly in health.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { task: { type: string, maxLength: 4000 }, action: { type: string, enum: [create, approve, reject, request_changes, revise, archive] }, id: { type: string }, note: { type: string } } } } } }
+      responses: { '202': { description: draft queued for review }, '200': { description: updated task }, '401': { description: sign in required }, '409': { description: invalid transition } }
   /api/connect/google:
     get: { summary: Start per-user Google email/calendar OAuth, x-status: 'off-by-design', description: '503 honest refusal until Google developer app + verification + secrets; paste/import works now.', responses: { '302': { description: Google consent }, '503': { description: not switched on } } }
   /api/signup:
-    post: { summary: Join / pre-subscribe (no card, checkout off), x-status: live, responses: { '200': { description: registered } } }
+    post: { summary: 'Join / pre-subscribe with goal (no card, checkout off; goal received in back office)', x-status: live, responses: { '200': { description: registered and goal received } } }
   /api/account:
     post: { summary: Register / sign in / cloud save (HttpOnly session cookie), x-status: live, responses: { '200': { description: session } } }
   /api/files:
