@@ -1,0 +1,570 @@
+{
+ "workerChunks": 3,
+ "workerBytes": 6263287,
+ "workerSha256": "f1808d2a8cb136d37e94d4007af8dc4b095bd0eb1548a64c3be1b976fe7a24d7",
+ "assetChunks": 1,
+ "assets": {
+  "/BUILD_ID": {
+   "hash": "9b063a72c36611e49747ab471c15835a",
+   "size": 21
+  },
+  "/__forms.html": {
+   "hash": "c0ce20b9427d280441de5f2a2e3118eb",
+   "size": 75
+  },
+  "/_headers": {
+   "hash": "d7b0d5669b9c8bfc06fc17df601cca63",
+   "size": 958
+  },
+  "/_next/static/YTlHBTkl3hJTwOqYRM1pm/_buildManifest.js": {
+   "hash": "0db8e2d2deafbd13818a7cdbd51932bf",
+   "size": 2045
+  },
+  "/_next/static/YTlHBTkl3hJTwOqYRM1pm/_ssgManifest.js": {
+   "hash": "68ec281559dc5d89e3a92fa01e9919f4",
+   "size": 80
+  },
+  "/_next/static/chunks/1255-b84741b894bb9354.js": {
+   "hash": "1538f5f894559c1f1062eb7763100c04",
+   "size": 174134
+  },
+  "/_next/static/chunks/2619-3c9e02e22d10480a.js": {
+   "hash": "9ce9317fe9ddfb74bda31bac6fa17545",
+   "size": 8538
+  },
+  "/_next/static/chunks/4bd1b696-f785427dddbba9fb.js": {
+   "hash": "7c8a6d2191f21af4ce60860ffb8c4c10",
+   "size": 173020
+  },
+  "/_next/static/chunks/5376-9379c07669d2c28f.js": {
+   "hash": "ae1b3156b852fe575161bbe4769ea899",
+   "size": 22621
+  },
+  "/_next/static/chunks/566.1b445973aad0c346.js": {
+   "hash": "6cb89f7f375102751fe252eedbf77089",
+   "size": 6652
+  },
+  "/_next/static/chunks/app/_not-found/page-e4bcf308d2ed9b7a.js": {
+   "hash": "dcddb55ea630bad8deda484b093bd0d8",
+   "size": 2674
+  },
+  "/_next/static/chunks/app/api/account/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/agent/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/agent/tasks/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/agent-hub/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/astro/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/checkout/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/checkout/webhook/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/github/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/google/callback/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/google/disconnect/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/google/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/google/status/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/google/tasks/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/connect/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/feedback/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/files/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/generate/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/health/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/js-sandbox-worker/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/keeper/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/mission/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/outline/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/owner/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/owner/session/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/render/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/signup/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/tasks/[id]/approve/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/tasks/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/transcribe/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/api/voice/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/edge/not-australia/page-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/edge/page-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/help/page-9303b021f0f45edf.js": {
+   "hash": "efb30167e1248c5b161fdd94521a5cfa",
+   "size": 202
+  },
+  "/_next/static/chunks/app/image-cdn/page-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/layout-075d361279a264fe.js": {
+   "hash": "731f2942055ec2fc8caa8cefbbda5702",
+   "size": 200
+  },
+  "/_next/static/chunks/app/manifest.webmanifest/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/page-368f9cbef1a2af50.js": {
+   "hash": "b25260440f8b550dd6010842d2fc2ff3",
+   "size": 364270
+  },
+  "/_next/static/chunks/app/privacy/page-9303b021f0f45edf.js": {
+   "hash": "efb30167e1248c5b161fdd94521a5cfa",
+   "size": 202
+  },
+  "/_next/static/chunks/app/quotes/random/route-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/revalidation/page-ef58af41988afc71.js": {
+   "hash": "4b735163dfccdc1040069bca53468f06",
+   "size": 304
+  },
+  "/_next/static/chunks/app/support/page-9303b021f0f45edf.js": {
+   "hash": "efb30167e1248c5b161fdd94521a5cfa",
+   "size": 202
+  },
+  "/_next/static/chunks/app/terms/page-9303b021f0f45edf.js": {
+   "hash": "efb30167e1248c5b161fdd94521a5cfa",
+   "size": 202
+  },
+  "/_next/static/chunks/framework-f31701c9d93f12a4.js": {
+   "hash": "51f2459b3c6b5bea52f1df452093f2e7",
+   "size": 139835
+  },
+  "/_next/static/chunks/main-app-8f6fd9e6c3236635.js": {
+   "hash": "1ed64744428007a36d244fee47fca90a",
+   "size": 560
+  },
+  "/_next/static/chunks/main-c50cb49db49e3ff1.js": {
+   "hash": "7303947f9b9e2c7cfea073484309aaf3",
+   "size": 126501
+  },
+  "/_next/static/chunks/pages/_app-6c8c2371b16a04b8.js": {
+   "hash": "c59c992d7461d8662ef4e91df9305faf",
+   "size": 236
+  },
+  "/_next/static/chunks/pages/_error-94812ad32cad7365.js": {
+   "hash": "15f30ece6b81f868032822d673a16f9a",
+   "size": 221
+  },
+  "/_next/static/chunks/polyfills-42372ed130431b0a.js": {
+   "hash": "ffcb815f2cb3d53f8f0cd145af8e6864",
+   "size": 112594
+  },
+  "/_next/static/chunks/webpack-cb09ad0c14050593.js": {
+   "hash": "b03cf081a65e73183d95ab4947595bd8",
+   "size": 3375
+  },
+  "/_next/static/css/d675571b0e513352.css": {
+   "hash": "6446246e3e1a5991dd10a3c4179443ba",
+   "size": 67608
+  },
+  "/audio/thoth-greeting.mp3": {
+   "hash": "869306fc81fc0d5573937dafac5d2ad9",
+   "size": 228717
+  },
+  "/audio/thoth-identity.mp3": {
+   "hash": "017cf47b039fe74369ca9a8e7dc4eca6",
+   "size": 241965
+  },
+  "/favicon.svg": {
+   "hash": "557547fee46bdc38b88b948c0679e5b6",
+   "size": 1377
+  },
+  "/icon.svg": {
+   "hash": "6a636781557d141cf2b1311f0253ffde",
+   "size": 3287
+  },
+  "/icons/apple-touch-icon.png": {
+   "hash": "59fc9554818ac3c91f4ad39d108c3168",
+   "size": 35036
+  },
+  "/icons/favicon-32.png": {
+   "hash": "eabbc5a83b0e8acdb9cff22ffe573563",
+   "size": 2081
+  },
+  "/icons/favicon-64.png": {
+   "hash": "0ff9205e28fb54ad3d362fccfe906dbd",
+   "size": 6345
+  },
+  "/icons/icon-192.png": {
+   "hash": "6eb42339b122a3aceecb670df717d2ae",
+   "size": 39130
+  },
+  "/icons/icon-512.png": {
+   "hash": "b3892bc207ac36f6b667636090f29944",
+   "size": 171589
+  },
+  "/icons/thoth-gold-1024.png": {
+   "hash": "9eaace6754296657f5802b6d3133d6aa",
+   "size": 428058
+  },
+  "/images/agents/alchemist.jpg": {
+   "hash": "60b9aa0cc8fef7418532fa60ae4394f2",
+   "size": 90498
+  },
+  "/images/agents/codex.jpg": {
+   "hash": "9efb61001e15e8ed8e8c4dc6df9a2b3f",
+   "size": 119870
+  },
+  "/images/agents/council-leader.jpg": {
+   "hash": "07e481180f8358f3ded2726293fc8a2d",
+   "size": 135056
+  },
+  "/images/agents/geometer.jpg": {
+   "hash": "ce36fe26840c142802803d12985ea713",
+   "size": 160043
+  },
+  "/images/agents/herald.jpg": {
+   "hash": "186ce0714da66cb16a7be4357eb64cac",
+   "size": 144050
+  },
+  "/images/agents/inventor.jpg": {
+   "hash": "82d487823a1baa267870de9ef1634416",
+   "size": 216055
+  },
+  "/images/agents/judge.jpg": {
+   "hash": "de03d2f784cfd756f3a85232c332f363",
+   "size": 101445
+  },
+  "/images/agents/keeper.jpg": {
+   "hash": "804930614c2151f8177afe9894f6df7e",
+   "size": 86875
+  },
+  "/images/agents/scribe.jpg": {
+   "hash": "b52a3691eddb932296cd7d3dfc3f073b",
+   "size": 122431
+  },
+  "/images/agents/thoth-prime.jpg": {
+   "hash": "6e44749ebbc0219c439d98488e2d5a3c",
+   "size": 94513
+  },
+  "/images/github-mark-white.svg": {
+   "hash": "bc79a604f36d4a3dbd219c13731899b1",
+   "size": 1004
+  },
+  "/images/grid-bg.svg": {
+   "hash": "a5e3c7428c884190cf2dd2454048592f",
+   "size": 7721
+  },
+  "/images/noise.png": {
+   "hash": "0e04ec8af2137939a1f2a77d28ffc497",
+   "size": 5812
+  },
+  "/images/noise.svg": {
+   "hash": "1ab73305bcdde52e76512b4f9e6c6bf9",
+   "size": 1011
+  },
+  "/images/poster-thoth-agent.jpg": {
+   "hash": "5222e71ff81ba873d40c8db6daa9d4d9",
+   "size": 23104
+  },
+  "/images/poster-thoth-creating-building.jpg": {
+   "hash": "5062998186b387f64f1abb2d1daec5d0",
+   "size": 54116
+  },
+  "/images/poster-thoth-creating-consulting.jpg": {
+   "hash": "3c7c0cace875956332e2b689cea1a39f",
+   "size": 31463
+  },
+  "/images/poster-thoth-creating-forging.jpg": {
+   "hash": "0a3642704b8c3ec25d72f41a5fba5331",
+   "size": 46906
+  },
+  "/images/poster-thoth-creating-thinking.jpg": {
+   "hash": "f667ecaf934f88f9ecd01c503b0798b4",
+   "size": 55395
+  },
+  "/images/poster-thoth-geometer.jpg": {
+   "hash": "2806704c6a5d614462b6d0f529437782",
+   "size": 76738
+  },
+  "/images/poster-thoth-geometry-gold.jpg": {
+   "hash": "3e3232db0a2f2bb7bc8b7ba041e16fb9",
+   "size": 51938
+  },
+  "/images/poster-thoth-herald.jpg": {
+   "hash": "a1a13245684e0fb43b6d729d3cfa90a9",
+   "size": 49499
+  },
+  "/images/poster-thoth-intro.jpg": {
+   "hash": "e3b85cf2a0d21b667993a036d1e64c5d",
+   "size": 45428
+  },
+  "/images/poster-thoth-inventor.jpg": {
+   "hash": "3a228f107adc2bbfacaa24230296463a",
+   "size": 60726
+  },
+  "/images/poster-thoth-living.jpg": {
+   "hash": "25ad742db6e3b53764de5136547bbb0b",
+   "size": 32809
+  },
+  "/images/poster-thoth-scribe.jpg": {
+   "hash": "a679e5ccf0ab6fd3afe86be542546dd6",
+   "size": 56306
+  },
+  "/images/poster-thoth-stage.jpg": {
+   "hash": "2e63b167e651d3c60331179809ac5598",
+   "size": 91799
+  },
+  "/images/thoth-alchemist.jpg": {
+   "hash": "dcb275a53d4c5feb0453f1f26cdfb04b",
+   "size": 86739
+  },
+  "/images/thoth-landing-logo.jpg": {
+   "hash": "09bc708e49dd27a0d5e74e0bf175f8f8",
+   "size": 243504
+  },
+  "/images/thoth-meditating.jpg": {
+   "hash": "0972fb70dd274cfa4d03e66443fd012f",
+   "size": 290883
+  },
+  "/images/thoth-meditating.svg": {
+   "hash": "e9ea11ec3fe5391bf39fa70918a46cc8",
+   "size": 387980
+  },
+  "/images/thoth-obelisk-dark.jpg": {
+   "hash": "fe6cbe858e90a018dd67bbbc5370a0bb",
+   "size": 275187
+  },
+  "/images/thoth-obelisk-dark.svg": {
+   "hash": "9783b1987416595b28088838cfbe94b8",
+   "size": 367052
+  },
+  "/images/thoth-obelisk.jpg": {
+   "hash": "048e8e61301802b66ea8a53473590baf",
+   "size": 324384
+  },
+  "/images/thoth-obelisk.svg": {
+   "hash": "d5ded4d72e09950f68b269599d7bbd97",
+   "size": 432648
+  },
+  "/images/thoth-pyramids.jpg": {
+   "hash": "ffcee352eba218a8ffb04f9613d96d74",
+   "size": 259923
+  },
+  "/images/thoth-pyramids.svg": {
+   "hash": "a7a97c9256f11e3df0c8d4e5acbf5d88",
+   "size": 346700
+  },
+  "/images/thoth-python.jpg": {
+   "hash": "3af4a6157107ff6f74b27b6f1c32b021",
+   "size": 266766
+  },
+  "/images/thoth-python.svg": {
+   "hash": "cba4bd80f9c4db4b3c8dfd4bd73dcee3",
+   "size": 355824
+  },
+  "/logo-stamp.svg": {
+   "hash": "6a636781557d141cf2b1311f0253ffde",
+   "size": 3287
+  },
+  "/netlify-logo.svg": {
+   "hash": "178c57d93ad3a2c46aff6ec980fba872",
+   "size": 65
+  },
+  "/thoth-icon.png": {
+   "hash": "7b3ae647372303e7db3dccbab16fcd6b",
+   "size": 195112
+  },
+  "/videos/thoth-agent.mp4": {
+   "hash": "e59fa7ead48acf1e3effce2d8d640285",
+   "size": 603058
+  },
+  "/videos/thoth-builder.mp4": {
+   "hash": "c998f3c2fb027b1dab5ec78d12b3f757",
+   "size": 642524
+  },
+  "/videos/thoth-creating-building.mp4": {
+   "hash": "d4eebecd9fcb4b6a614c78d99f0b3cb1",
+   "size": 453988
+  },
+  "/videos/thoth-creating-consulting.mp4": {
+   "hash": "3398c30b9fddc23c33a991c87d809a20",
+   "size": 605275
+  },
+  "/videos/thoth-creating-forging.mp4": {
+   "hash": "e4d389597753893455a2ea79224cf6ad",
+   "size": 590966
+  },
+  "/videos/thoth-creating-thinking.mp4": {
+   "hash": "804cd73665e062c6893a774471729006",
+   "size": 734610
+  },
+  "/videos/thoth-geometer.mp4": {
+   "hash": "26dff17574b952f6297bbf1bebf9afb7",
+   "size": 1230690
+  },
+  "/videos/thoth-geometry-gold.mp4": {
+   "hash": "2f5ed93c1798c088c366e30aa1185156",
+   "size": 949413
+  },
+  "/videos/thoth-geometry.mp4": {
+   "hash": "dc82a5f875043f978a830a1a60c78944",
+   "size": 984087
+  },
+  "/videos/thoth-herald.mp4": {
+   "hash": "c998f3c2fb027b1dab5ec78d12b3f757",
+   "size": 642524
+  },
+  "/videos/thoth-intro.mp4": {
+   "hash": "9db89464f91bd13868c70c1c8a3f761a",
+   "size": 795106
+  },
+  "/videos/thoth-inventor.mp4": {
+   "hash": "219c3ec82f18c03ea0839fa1e60ce4dc",
+   "size": 1100457
+  },
+  "/videos/thoth-living.mp4": {
+   "hash": "fa06c10d33dc5d980682193a37227eba",
+   "size": 858657
+  },
+  "/videos/thoth-scribe.mp4": {
+   "hash": "3fe36119705fb3622e76d07bc33fc637",
+   "size": 1008642
+  },
+  "/videos/thoth-stage.mp4": {
+   "hash": "3551ca67b834c6559283a082dedbe6ea",
+   "size": 576225
+  },
+  "/videos/thoth-talking.mp4": {
+   "hash": "7d4f74e8add402e7ccaa67bd3e5d9c58",
+   "size": 774997
+  },
+  "/videos/thoth-writer.mp4": {
+   "hash": "242770e4690d96ddc008d1d44bbea38d",
+   "size": 807023
+  }
+ },
+ "stagedHashes": [
+  "9b063a72c36611e49747ab471c15835a",
+  "0db8e2d2deafbd13818a7cdbd51932bf",
+  "68ec281559dc5d89e3a92fa01e9919f4",
+  "b25260440f8b550dd6010842d2fc2ff3",
+  "6446246e3e1a5991dd10a3c4179443ba"
+ ],
+ "staged": {
+  "9b063a72c36611e49747ab471c15835a": {
+   "path": "/BUILD_ID",
+   "mime": "application/octet-stream",
+   "size": 21
+  },
+  "0db8e2d2deafbd13818a7cdbd51932bf": {
+   "path": "/_next/static/YTlHBTkl3hJTwOqYRM1pm/_buildManifest.js",
+   "mime": "application/javascript",
+   "size": 2045
+  },
+  "68ec281559dc5d89e3a92fa01e9919f4": {
+   "path": "/_next/static/YTlHBTkl3hJTwOqYRM1pm/_ssgManifest.js",
+   "mime": "application/javascript",
+   "size": 80
+  },
+  "b25260440f8b550dd6010842d2fc2ff3": {
+   "path": "/_next/static/chunks/app/page-368f9cbef1a2af50.js",
+   "mime": "application/javascript",
+   "size": 364270
+  },
+  "6446246e3e1a5991dd10a3c4179443ba": {
+   "path": "/_next/static/css/d675571b0e513352.css",
+   "mime": "text/css",
+   "size": 67608
+  }
+ },
+ "chunkBytes": [
+  600000,
+  600000,
+  496340
+ ],
+ "assetChunkBytes": [
+  158312
+ ]
+}
