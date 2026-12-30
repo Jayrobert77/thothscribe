@@ -1,1 +1,1 @@
-self.__SSG_MANIFEST=new Set([]);self.__SSG_MANIFEST_CB&&self.__SSG_MANIFEST_CB()
+Deploy98 staging stub — package removed after deploy. History retains it.
